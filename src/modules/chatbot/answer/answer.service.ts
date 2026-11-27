@@ -17,6 +17,7 @@ import {
   DEFAULT_SYSTEM_PROMPT,
   GENERAL_RULES,
   PARTIAL_ANSWER_NOTE,
+  WAITING_ADMIN_GENERAL_RULES,
 } from '../../ai/prompt/ai-chat.constants';
 import { INSUFFICIENT_CONTEXT } from '../../../shared/knowledge/knowledge-routing.constants';
 import {
@@ -40,6 +41,8 @@ import {
 import { composeAiAnswerPrompt } from '../../ai/prompt/ai-setting-prompt.composer';
 import { isUsableKnowledge } from '../../knowledge/utils/knowledge-answer.policy';
 import { ProductAnswerService } from '../../products/rag/product-answer.service';
+import { isHandoffAnchor } from '../intent/utils/route-stages';
+import type { PoliteParticle } from '../../../shared/templates/answer-template.service';
 import { IMAGE_ANSWER_RULES } from './image/image-answer.rules';
 import {
   GROUNDED_JSON_SCHEMA,
@@ -116,7 +119,11 @@ export class AiChatService {
 
     const setting = await this.getActiveAiSetting();
 
-    const usableItems = retrieval.selectedItems.filter(isUsableKnowledge);
+    // Handoff anchors only route; their text claims an action the system
+    // would not have taken, so the model must never see or paraphrase it.
+    const usableItems = retrieval.selectedItems.filter(
+      (item) => isUsableKnowledge(item) && !isHandoffAnchor(item),
+    );
     if (usableItems.length > 0) {
       return this.generateFromKnowledge(usableItems, message, setting, context);
     }
@@ -148,10 +155,16 @@ export class AiChatService {
       context.recentMessages ?? [],
       message,
     );
+    const waitingForStaff = context.roomState?.waitingForStaff === true;
     const systemInstruction = composeAiAnswerPrompt({
       setting,
       ragContext: [],
-      modeRules: GENERAL_RULES,
+      modeRules: waitingForStaff
+        ? `${GENERAL_RULES}\n\n${WAITING_ADMIN_GENERAL_RULES}`
+        : GENERAL_RULES,
+      ...(waitingForStaff
+        ? { dataSections: { roomState: context.roomState } }
+        : {}),
     });
 
     return this.generateText(
@@ -160,6 +173,11 @@ export class AiChatService {
       setting.fallbackMessage,
       context,
     );
+  }
+
+  /** The particle the assistant keeps in canned replies, from the active setting. */
+  async politeParticle(): Promise<PoliteParticle> {
+    return (await this.getActiveAiSetting()).responseStyle.politeParticle;
   }
 
   /** Return the configured fallback literally; never call an AI provider. */

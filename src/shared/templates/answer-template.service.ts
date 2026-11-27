@@ -2,6 +2,11 @@
 
 import { Injectable } from '@nestjs/common';
 
+export type PoliteParticle = 'ค่ะ' | 'ครับ';
+
+/** "นะคะ" / "นะครับ": the sentence-final particle that follows "นะ". */
+const tail = (particle: PoliteParticle) => (particle === 'ค่ะ' ? 'คะ' : 'ครับ');
+
 @Injectable()
 export class ReplyTemplateService {
   askRegisterIntent(): string {
@@ -91,6 +96,16 @@ export class ReplyTemplateService {
 
   contactAdmin(): string {
     return 'รับทราบค่ะ เดี๋ยวแอดมินจะเข้ามาดูแลให้นะคะ';
+  }
+
+  /** Said to a waiting customer's nudge: no greeting, no fact, no promise of a time. */
+  handoffWaiting(particle: PoliteParticle = 'ค่ะ'): string {
+    return `รับทราบ${particle} ตอนนี้แจ้งเจ้าหน้าที่ไว้แล้ว จะรีบเข้ามาตอบในแชทนี้โดยเร็วที่สุดนะ${tail(particle)}`;
+  }
+
+  /** Said to an impatient waiting customer: apologetic, no greeting, no promised ETA. */
+  handoffWaitingNudge(particle: PoliteParticle = 'ค่ะ'): string {
+    return `ขออภัยที่ให้รอนานนะ${tail(particle)} ตอนนี้เรื่องอยู่ในคิวเจ้าหน้าที่แล้ว แอดมินจะรีบเข้ามาดูแลในแชทนี้โดยเร็วที่สุด${particle}`;
   }
 
   stickerGreeting(): string {
