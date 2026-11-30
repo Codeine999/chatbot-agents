@@ -29,6 +29,8 @@ export type ChannelInboundEvent = Readonly<{
   contactId: string;
   companyId: string;
   text: string;
+  /** A photo: the chatbot hands it to staff without reading it. */
+  image?: boolean;
   response?: ChatResponse;
   /** The room is `waiting_admin`, read when the conversation was found. */
   handoffPending?: boolean;
@@ -73,6 +75,17 @@ export class ChannelStoreAdapter implements ChannelAdapter<
         kind: 'response',
         contextUserText: event.text,
         response: event.response,
+      });
+    if (event.image)
+      return Promise.resolve({
+        kind: 'image',
+        contextUserText: event.text,
+        request: {
+          userId: channelUserId(event.channel, event.contactId),
+          conversationId: thread.conversationId,
+          turnId: this.turnId(event.channel, event.messageId),
+          channel: event.channel,
+        },
       });
     return Promise.resolve({
       kind: 'text',

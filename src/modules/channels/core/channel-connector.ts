@@ -1,4 +1,13 @@
 import type { StoredChannelKind } from '../../../shared/channel/channel-kinds';
+import type { ImageMediaType } from '../../../shared/media/image-media-type';
+
+/** A customer photo the platform still hosts; the URL is short-lived. */
+export type InboundImage = Readonly<{ url: string }>;
+
+export type DownloadedImage = Readonly<{
+  body: Buffer;
+  mediaType: ImageMediaType;
+}>;
 
 /** One customer message, already authenticated and normalized by a connector. */
 export type InboundMessage = Readonly<{
@@ -10,6 +19,11 @@ export type InboundMessage = Readonly<{
   externalMessageId: string;
   /** Text the chatbot answers. Taps (postback) arrive here as text too. */
   text: string;
+  /**
+   * Photos sent in this message. The gateway keeps each one for the admin
+   * inbox and hands it to staff without a model call, like a LINE photo.
+   */
+  images?: readonly InboundImage[];
   /**
    * Content the chatbot cannot read yet (file, image, location). The gateway
    * answers with a fixed message and never calls the model.
@@ -78,6 +92,12 @@ export interface ChannelConnector {
    */
   resolveCompany(accountId: string): Promise<string | null>;
   send(target: OutboundTarget, text: string): Promise<SendResult>;
+  /**
+   * The bytes of one of `InboundMessage.images`. Throws when they cannot be
+   * fetched or are not an acceptable image. Required of a connector that sets
+   * `images`.
+   */
+  fetchImage?(image: InboundImage): Promise<DownloadedImage>;
   /**
    * The customer's name and picture, or null when the platform will not say
    * (missing permission, deleted user, network). Never throws: a profile is

@@ -104,6 +104,7 @@ model ChannelMessage {
   sender         ChannelMessageSender
   messageType    String               @default("TEXT") @db.VarChar(20)
   text           String?
+  mediaUrl       String?
   /// Client idempotency key (admin messages use "admin:<hash>").
   clientMessageId String?             @db.VarChar(64)
   /// A bot reply points back at its inbound message 1:1 (no FK on purpose; the unique index prevents duplicates).

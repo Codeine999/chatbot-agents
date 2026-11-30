@@ -5,6 +5,7 @@ import { isCancelKeyword } from './utils/cancel-keyword';
 
 export const HANDOFF_KEYWORDS: readonly string[] = [
   'ติดต่อแอดมิน',
+  'ติดต่อคน',
   'คุยกับแอดมิน',
   'ขอคุยกับแอดมิน',
   'ติดต่อเจ้าหน้าที่',

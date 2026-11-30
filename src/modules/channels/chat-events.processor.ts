@@ -1,8 +1,9 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Job, UnrecoverableError } from 'bullmq';
 import { ChannelEventsProcessor } from './core/channel-events.processor';
+import { ChannelRoomBusyError } from './core/channel-inbound.service';
 import {
   CHANNEL_EVENT_JOB,
   type ChannelEventJobData,
@@ -19,6 +20,7 @@ import {
   CHAT_EVENTS_RATE_LIMIT,
   chatEventsWorkerSettings,
 } from '../conversation/queue/chat-events.queue';
+import { describeJobError } from '../conversation/queue/job-error';
 
 /**
  * The only worker of the shared queue. It owns concurrency and the rate
@@ -54,6 +56,23 @@ export class ChatEventsProcessor
     this.logger.log(
       `Chat events worker concurrency=${concurrency}, limiter=${rateLimit.max}/${rateLimit.duration}ms`,
     );
+  }
+
+  /**
+   * The webhook already answered 200, so this line is the only sign that a
+   * message was not processed.
+   */
+  @OnWorkerEvent('failed')
+  onFailed(job: Job | undefined, error: Error): void {
+    if (!job) return;
+    const attempts = job.opts.attempts ?? 1;
+    const final =
+      error instanceof UnrecoverableError || job.attemptsMade >= attempts;
+    // Waiting for the room's earlier message is normal until retries run out.
+    if (!final && error instanceof ChannelRoomBusyError) return;
+    const line = `Job ${job.name} ${job.id} failed (attempt ${job.attemptsMade}/${attempts}, ${final ? 'final' : 'will retry'}): ${describeJobError(error)}`;
+    if (final) this.logger.error(line);
+    else this.logger.warn(line);
   }
 
   process(job: Job): Promise<void> {

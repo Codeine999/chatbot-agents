@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { StorageModule } from '../../../infra/storage/storage.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { NotificationModule } from '../../admin/notification/notification.module';
 import { ChatbotModule } from '../../chatbot/chatbot.module';
@@ -7,6 +8,7 @@ import { MessagingModule } from '../../conversation/message/messaging.module';
 import { ChatEventsQueueModule } from '../../conversation/queue/chat-events-queue.module';
 import { ChannelConnectorRegistry } from './channel-connector.registry';
 import { ChannelEventsProcessor } from './channel-events.processor';
+import { ChannelImageArchiveService } from './channel-image-archive.service';
 import { ChannelStoreHandoff } from './channel-handoff.handler';
 import { ChannelInboundService } from './channel-inbound.service';
 import { ChannelIngressService } from './channel-ingress.service';
@@ -29,11 +31,13 @@ import { ChannelInboxService } from './inbox/channel-inbox.service';
     NotificationModule,
     CommerceAccessModule,
     ChatEventsQueueModule,
+    StorageModule,
   ],
   controllers: [ChannelWebhookController, ChannelInboxController],
   providers: [
     ChannelConnectorRegistry,
     ChannelOutboundService,
+    ChannelImageArchiveService,
     ChannelStoreAdapter,
     ChannelInboundService,
     ChannelIngressService,

@@ -13,6 +13,7 @@ import { RateLimitService } from '../../../usage/rate-limit/rate-limit.service';
 import { CompanyService } from '../../../admin/company/company.service';
 import { LineDeliveryError } from './line-delivery.error';
 import { LineCredentialService } from '../connection/line-credential.service';
+import { resolveImageMediaType } from '../../../../shared/media/image-media-type';
 
 export type LineProfile = {
   userId: string;
@@ -134,7 +135,7 @@ export class LineService {
       throw new PayloadTooLargeException('LINE image is empty or too large');
     }
 
-    const mediaType = this.resolveImageMediaType(
+    const mediaType = resolveImageMediaType(
       response.headers.get('content-type'),
       bytes,
     );
@@ -213,50 +214,7 @@ export class LineService {
     return true;
   }
 
-  private resolveImageMediaType(
-    header: string | null,
-    bytes: Buffer,
-  ): AiProviderImage['mediaType'] | null {
-    const mediaType = header?.split(';')[0]?.trim().toLowerCase();
-
-    if (
-      mediaType === 'image/jpeg' ||
-      mediaType === 'image/png' ||
-      mediaType === 'image/webp' ||
-      mediaType === 'image/gif'
-    ) {
-      return mediaType;
-    }
-
-    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-      return 'image/jpeg';
-    }
-
-    if (
-      bytes[0] === 0x89 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x4e &&
-      bytes[3] === 0x47
-    ) {
-      return 'image/png';
-    }
-
-    if (bytes.subarray(0, 4).toString('ascii') === 'GIF8') {
-      return 'image/gif';
-    }
-
-    if (
-      bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      bytes.subarray(8, 12).toString('ascii') === 'WEBP'
-    ) {
-      return 'image/webp';
-    }
-
-    return null;
-  }
-
   private async getAccessToken(): Promise<string> {
     return (await this.credentials.forDeployment()).accessToken;
   }
-
 }

@@ -11,6 +11,8 @@ import {
   CHANNEL_TURN_LOCK_SEC,
   ChannelStoreAdapter,
 } from './channel-store.adapter';
+import { ChannelImageArchiveService } from './channel-image-archive.service';
+import { messageParts, type InboundPart } from './channel-message-parts';
 import { sanitizeText } from './channel-text';
 
 /** The room is answering an earlier message; the queue retries with backoff. */
@@ -61,6 +63,7 @@ export class ChannelInboundService {
     private readonly processor: MessageProcessorService,
     private readonly store: ChannelStoreAdapter,
     private readonly connectors: ChannelConnectorRegistry,
+    private readonly images: ChannelImageArchiveService,
   ) {}
 
   /** The customer's row; created on first contact. Never trusts a payload company. */
@@ -159,15 +162,30 @@ export class ChannelInboundService {
     }
   }
 
+  /** A retried job replays the parts already done without answering again. */
   async handle(
     kind: StoredChannelKind,
     companyId: string,
-    { contactId }: InboundContact,
+    contact: InboundContact,
     message: InboundMessage,
   ): Promise<void> {
-    const text = message.unsupported
-      ? '[attachment]'
-      : sanitizeText(message.text).slice(0, MAX_TEXT);
+    for (const part of messageParts(message))
+      await this.handlePart(kind, companyId, contact, part);
+  }
+
+  private async handlePart(
+    kind: StoredChannelKind,
+    companyId: string,
+    { contactId }: InboundContact,
+    part: InboundPart,
+  ): Promise<void> {
+    const { image, unsupported, externalMessageId } = part;
+    // What the room preview and chat context call this message.
+    const text = image
+      ? '[image]'
+      : unsupported
+        ? '[attachment]'
+        : sanitizeText(part.text).slice(0, MAX_TEXT);
     if (!text) return;
 
     const { id: conversationId, handoffPending } = await this.conversation(
@@ -179,7 +197,7 @@ export class ChannelInboundService {
       where: {
         conversationId_externalMessageId: {
           conversationId,
-          externalMessageId: message.externalMessageId,
+          externalMessageId,
         },
       },
       select: { id: true, status: true },
@@ -214,9 +232,14 @@ export class ChannelInboundService {
                 conversationId,
                 contactId,
                 sender: 'USER',
-                messageType: message.unsupported ? 'UNSUPPORTED' : 'TEXT',
-                text,
-                externalMessageId: message.externalMessageId,
+                messageType: image
+                  ? 'IMAGE'
+                  : unsupported
+                    ? 'UNSUPPORTED'
+                    : 'TEXT',
+                // As on LINE, a photo row has no text.
+                text: image ? null : text,
+                externalMessageId,
                 status: 'PROCESSING',
                 createdAt: now,
               },
@@ -241,6 +264,10 @@ export class ChannelInboundService {
         }
       }
 
+      // In the background, and also while the pipeline is paused: the inbox
+      // needs the photo whether or not the bot runs.
+      if (image) this.images.fetchAndKeep(kind, messageId, image);
+
       // Answered already: this resumes a delivery that has not finished.
       await this.processor.process(
         {
@@ -250,7 +277,8 @@ export class ChannelInboundService {
           contactId,
           companyId,
           text,
-          response: message.unsupported ? UNSUPPORTED_REPLY : undefined,
+          image: Boolean(image),
+          response: unsupported ? UNSUPPORTED_REPLY : undefined,
           handoffPending,
         },
         this.store,

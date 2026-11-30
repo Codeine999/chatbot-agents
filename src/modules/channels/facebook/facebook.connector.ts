@@ -3,6 +3,8 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import type {
   ChannelConnector,
   ContactProfile,
+  DownloadedImage,
+  InboundImage,
   InboundMessage,
   OutboundTarget,
   SendResult,
@@ -14,12 +16,14 @@ import {
   FacebookCredentialService,
   type FacebookCredentials,
 } from './facebook-credential.service';
+import { downloadMessengerImage } from './facebook-image';
 import {
   facebookWebhookSchema,
   graphErrorSchema,
   graphProfileSchema,
   graphSendResultSchema,
   parseMessaging,
+  photoUrls,
 } from './facebook.schema';
 
 /** Graph error codes that mean "slow down / try later". */
@@ -155,6 +159,10 @@ export class FacebookConnector implements ChannelConnector, OnModuleInit {
     }
   }
 
+  fetchImage({ url }: InboundImage): Promise<DownloadedImage> {
+    return downloadMessengerImage(url, this.config.transport.sendTimeoutMs);
+  }
+
   async send(target: OutboundTarget, text: string): Promise<SendResult> {
     const credentials = await this.credentials.forPageId(target.accountId);
     if (!credentials)
@@ -209,8 +217,15 @@ function toInbound(
   const { message, postback } = event;
   if (message) {
     if (message.is_echo) return null; // our own reply coming back
-    const text = message.text?.trim();
-    if (text) return { ...base, externalMessageId: message.mid, text };
+    const text = message.text?.trim() ?? '';
+    const images = photoUrls(message.attachments ?? []).map((url) => ({ url }));
+    if (text || images.length)
+      return {
+        ...base,
+        externalMessageId: message.mid,
+        text,
+        ...(images.length ? { images } : {}),
+      };
     if (message.attachments?.length)
       return {
         ...base,

@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '../../../../generated/prisma/client';
 import type { ChannelMessage } from '../../../../generated/prisma/client';
+import { FileStorageService } from '../../../../infra/storage/file-storage.service';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import {
   channelUserId,
@@ -66,6 +67,7 @@ export class ChannelInboxService {
     private readonly context: LoadContextService,
     private readonly connectors: ChannelConnectorRegistry,
     private readonly outbound: ChannelOutboundService,
+    private readonly storage: FileStorageService,
     @Optional() private readonly turnMeta?: TurnMetaStore,
   ) {}
 
@@ -256,14 +258,35 @@ export class ChannelInboxService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: limit,
       });
-      return rows.map((row) => this.historyItem(row));
+      return this.withMediaUrls(rows.map((row) => this.historyItem(row)));
     }
     const rows = await this.prisma.channelMessage.findMany({
       where: { conversationId, ...keyset },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
     });
-    return rows.reverse().map((row) => this.historyItem(row));
+    return this.withMediaUrls(
+      rows.reverse().map((row) => this.historyItem(row)),
+    );
+  }
+
+  /**
+   * As in the LINE inbox: `mediaUrl` is stored as a storage reference and the
+   * dashboard gets a URL it can open. A file that cannot be signed is shown as
+   * missing rather than failing the whole page.
+   */
+  private withMediaUrls<T extends { mediaUrl: string | null }>(
+    messages: T[],
+  ): Promise<T[]> {
+    return Promise.all(
+      messages.map(async (message) => {
+        if (!message.mediaUrl) return message;
+        const mediaUrl = await this.storage
+          .url(message.mediaUrl)
+          .catch(() => null);
+        return { ...message, mediaUrl };
+      }),
+    );
   }
 
   /**
@@ -474,6 +497,7 @@ export class ChannelInboxService {
       sender: row.sender,
       messageType: row.messageType,
       text: row.text,
+      mediaUrl: row.mediaUrl,
       sentStatus: sentStatus(row),
       metadata: row.metadata,
       createdAt: row.createdAt,

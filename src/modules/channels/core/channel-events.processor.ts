@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Job, UnrecoverableError } from 'bullmq';
+import { Job } from 'bullmq';
 import { isRetryableAiProviderError } from '../../../ai-provider/errors/ai-provider-error';
 import { channelUserId } from '../../../shared/channel/channel-kinds';
 import { BanService } from '../../abuse/ban.service';
@@ -8,6 +8,10 @@ import { RateLimitService } from '../../usage/rate-limit/rate-limit.service';
 import type { InboundMessage } from './channel-connector';
 import { ChannelConnectorRegistry } from './channel-connector.registry';
 import type { ChannelEventJobData } from './channel-events.queue';
+import {
+  describeJobError,
+  LabelledJobError,
+} from '../../conversation/queue/job-error';
 import {
   ChannelInboundService,
   ChannelRoomBusyError,
@@ -63,9 +67,9 @@ export class ChannelEventsProcessor {
         isRetryableAiProviderError(error)
       )
         throw error;
-      // Name only: provider messages can echo the customer's text.
-      throw new UnrecoverableError(
-        `${kind} event failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      // Type and code only: provider messages can echo the customer's text.
+      throw new LabelledJobError(
+        `${kind} event failed: ${describeJobError(error)}`,
       );
     }
   }
@@ -97,7 +101,8 @@ export class ChannelEventsProcessor {
       await this.bans.addStrike(userId, 'hourly limit exceeded');
       return false;
     }
-    if (!message.unsupported) {
+    // As on LINE, only text is checked: photos alone would read as repeats.
+    if (!message.unsupported && !(message.images?.length && !message.text)) {
       const check = await this.spam.check(userId, message.text);
       if (check.spam) {
         await this.bans.addStrike(userId, check.reason ?? 'spam');
