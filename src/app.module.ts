@@ -17,6 +17,7 @@ import { AiProviderModule } from './modules/ai/ai-provider.module';
 import { ProductsModule } from './modules/products/products.module';
 import { AppMessageModule } from './modules/channels/app/app-message.module';
 import { DecisionLogModule } from './modules/decision-log/decision-log.module';
+import { UnansweredQuestionModule } from './modules/decision-log/review/unanswered-question.module';
 import { ChannelGatewayModule } from './modules/channels/core/channel-gateway.module';
 import { ChatEventsWorkerModule } from './modules/channels/chat-events-worker.module';
 import { FacebookModule } from './modules/channels/facebook/facebook.module';
@@ -34,6 +35,7 @@ import { LineChatImportModule } from './modules/channels/line/chat-import/line-c
     AuthModule,
     PrismaModule,
     DecisionLogModule,
+    UnansweredQuestionModule,
     AiProviderModule,
     ProductsModule,
 
@@ -53,9 +55,7 @@ import { LineChatImportModule } from './modules/channels/line/chat-import/line-c
 
     RegistrationModule,
 
-
     UsersModule,
-
 
     CreditServiceModule,
 

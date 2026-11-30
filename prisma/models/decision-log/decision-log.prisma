@@ -84,6 +84,19 @@ model DecisionLog {
   /// Ordered stage notes: rule, retrieval, classifier, answer, llm.
   trace Json
 
+  /// Admin review of an unanswered question (fallback turns only). Null = open.
+  /// RESOLVED: knowledge was added from it; DISMISSED: nothing to add. The
+  /// fallback columns above stay as they were: they record what the bot did.
+  reviewStatus  String?   @db.VarChar(20)
+  reviewedAt    DateTime?
+  /// AdminMember id; no FK, so removing an admin keeps the history.
+  reviewedBy    String?   @db.Uuid
+  /// ANSWER_PATTERN | MICRO_KNOWLEDGE
+  knowledgeType String?   @db.VarChar(20)
+  /// The AnswerPattern / MicroKnowledge row created or extended. No FK: the
+  /// knowledge row may be deleted later.
+  knowledgeId   String?   @db.Uuid
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

@@ -1,5 +1,6 @@
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
+import { checkUpdate } from './knowledge-update.refine';
 import { knowledgeMetaSchema } from '../../../../shared/knowledge/knowledge-places';
 
 const languageSchema = z.preprocess(
@@ -43,34 +44,18 @@ export class CreateAdminMicroKnowledgeBulkDto extends createZodDto(
   z.array(createMicroKnowledgeSchema).min(1).max(MAX_BULK_MICRO_KNOWLEDGE),
 ) {}
 
-const updateMicroKnowledgeSchema = z
+/** Every field of a PATCH, all optional; the update DTO adds its checks. */
+export const microKnowledgeChanges = z
   .object({
     ...microKnowledgeFields,
     language: z.string().trim().min(1).max(10).optional(),
     addKeywords: microKnowledgeFields.keywords.optional(),
     removeKeywords: microKnowledgeFields.keywords.optional(),
   })
-  .partial()
-  .superRefine((value, context) => {
-    if (Object.keys(value).length === 0) {
-      context.addIssue({
-        code: 'custom',
-        message: 'At least one field is required',
-      });
-    }
+  .partial();
 
-    if (
-      value.keywords !== undefined &&
-      (value.addKeywords !== undefined || value.removeKeywords !== undefined)
-    ) {
-      context.addIssue({
-        code: 'custom',
-        path: ['keywords'],
-        message:
-          'Use either keywords to replace the list, or addKeywords/removeKeywords to change individual values',
-      });
-    }
-  });
+const updateMicroKnowledgeSchema =
+  microKnowledgeChanges.superRefine(checkUpdate);
 
 export class UpdateAdminMicroKnowledgeDto extends createZodDto(
   updateMicroKnowledgeSchema,

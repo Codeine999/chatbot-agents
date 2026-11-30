@@ -3,10 +3,10 @@ import { z } from 'zod';
 import { DECISION_ANSWER_TYPES } from '../types/decision-log.types';
 
 /** Empty query-string values mean "not sent". */
-const blank = (value: unknown) =>
+export const blank = (value: unknown) =>
   value === null || value === '' ? undefined : value;
 
-const optional = <T extends z.ZodTypeAny>(schema: T) =>
+export const optional = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess(blank, schema.optional());
 
 /** `z.coerce.boolean()` reads "false" as true, so booleans are parsed explicitly. */
@@ -20,7 +20,7 @@ const queryBoolean = optional(
  * Parsed to a Date for the query, but the wire type stays a string: a `Date`
  * in a request DTO cannot be published in the OpenAPI document at boot.
  */
-const instant = z
+export const instant = z
   .string()
   .trim()
   .transform((value) => new Date(value))
