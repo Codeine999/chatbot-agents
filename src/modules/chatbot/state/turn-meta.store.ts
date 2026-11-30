@@ -23,12 +23,6 @@ const ACTS: readonly AssistantAct[] = [
   'GENERAL',
 ];
 
-/**
- * What a room last did, small enough to live in one Redis hash. Every time is
- * the server's clock at the moment the thing was sent, so a comparison never
- * crosses machines. Assistant and admin write different fields and cannot
- * overwrite each other.
- */
 export type TurnMeta = Readonly<{
   lastAct?: AssistantAct;
   lastActAt?: number;
@@ -79,8 +73,6 @@ export class TurnMetaStore {
   private readonly logger = new Logger(TurnMetaStore.name);
   private readonly ttlSec: number;
   readonly adminActiveWindowSec: number;
-  /** Off means no reads and no writes: the deployment behaves as before. */
-  readonly enabled: boolean;
 
   constructor(
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
@@ -89,12 +81,11 @@ export class TurnMetaStore {
     const settings = readTurnUnderstandingConfig(config);
     this.ttlSec = settings.turnMetaTtlSec;
     this.adminActiveWindowSec = settings.limits.adminActiveWindowSec;
-    this.enabled = settings.phaticEnabled;
   }
 
   /** A Redis failure degrades to "nothing known", which routes as today. */
   async load(conversationId: string): Promise<TurnMeta> {
-    if (!this.enabled || !conversationId) return {};
+    if (!conversationId) return {};
 
     try {
       return this.parse(await this.redis.hgetall(this.key(conversationId)));
@@ -110,7 +101,7 @@ export class TurnMetaStore {
     act: AssistantAct,
     askedText?: string,
   ): Promise<void> {
-    if (!this.enabled || !conversationId) return;
+    if (!conversationId) return;
 
     const key = this.key(conversationId);
     const now = String(Date.now());
@@ -133,7 +124,7 @@ export class TurnMetaStore {
    * the assistant did not say anything, so its last act stays as it was.
    */
   async markHandoffNotice(conversationId: string): Promise<void> {
-    if (!this.enabled || !conversationId) return;
+    if (!conversationId) return;
 
     const key = this.key(conversationId);
     try {
@@ -150,7 +141,7 @@ export class TurnMetaStore {
 
   /** An admin message was accepted by the platform. */
   async markAdmin(conversationId: string): Promise<void> {
-    if (!this.enabled || !conversationId) return;
+    if (!conversationId) return;
 
     const key = this.key(conversationId);
     try {
@@ -167,7 +158,7 @@ export class TurnMetaStore {
 
   /** Resume-bot: the room starts over, like its chat context. */
   async clear(conversationId: string): Promise<void> {
-    if (!this.enabled || !conversationId) return;
+    if (!conversationId) return;
 
     try {
       await this.redis.del(this.key(conversationId));

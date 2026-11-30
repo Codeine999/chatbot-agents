@@ -27,6 +27,20 @@ if redis.call('GET', KEYS[1]) == 'PAUSE' then return 0 end
 redis.call('SET', KEYS[1], 'ADMIN', 'EX', ARGV[1])
 return 1`;
 
+/** Parse `AUTO_MUTE_WHEN_REPLY` (e.g. `10m` or `600` / `600s`) into seconds. */
+export function parseAutoMuteWhenReplySec(value: unknown): number {
+  const raw = value ?? '10m';
+  const duration =
+    typeof raw === 'string' || typeof raw === 'number' ? String(raw) : '';
+  const match = /^(\d+)(s|m)?$/.exec(duration.trim());
+  if (!match || Number(match[1]) < 1) {
+    throw new Error(
+      'AUTO_MUTE_WHEN_REPLY must be positive seconds or a duration such as 10m',
+    );
+  }
+  return Number(match[1]) * (match[2] === 'm' ? 60 : 1);
+}
+
 @Injectable()
 export class UserSessionService {
   private readonly logger = new Logger(UserSessionService.name);
@@ -42,14 +56,9 @@ export class UserSessionService {
       configService.get('CHAT_SESSION_TTL_SEC'),
       DEFAULT_SESSION_TTL_SEC,
     );
-    const duration = String(configService.get('AUTO_MUTE_WHEN_REPLY') ?? '10m');
-    const match = /^(\d+)(s|m)?$/.exec(duration.trim());
-    if (!match || Number(match[1]) < 1) {
-      throw new Error(
-        'AUTO_MUTE_WHEN_REPLY must be positive seconds or a duration such as 10m',
-      );
-    }
-    this.muteTtlSec = Number(match[1]) * (match[2] === 'm' ? 60 : 1);
+    this.muteTtlSec = parseAutoMuteWhenReplySec(
+      configService.get('AUTO_MUTE_WHEN_REPLY'),
+    );
   }
 
   /**

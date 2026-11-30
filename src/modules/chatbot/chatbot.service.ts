@@ -148,7 +148,7 @@ export class ChatbotService {
       );
     }
 
-    // Preview rooms have no conversation row; their context is keyed by user.
+    // load room chat key from redis example need admin ?
     const metaKey = conversationId ?? (preview ? userId : undefined);
     const meta = metaKey ? await this.turnMeta?.load(metaKey) : undefined;
     const roomState = roomStateOf(
@@ -437,9 +437,8 @@ export class ChatbotService {
   }
 
   /**
-   * `act` says what the assistant just did (see AssistantAct). It is only
-   * attached while TurnMeta is on, so with the feature off a response is
-   * byte-for-byte what it was before.
+   * `act` says what the assistant just did (see AssistantAct). Attached whenever
+   * TurnMetaStore is wired into the service.
    */
   private response(
     text: string,
@@ -448,7 +447,7 @@ export class ChatbotService {
     act?: AssistantAct,
     askedText?: string,
   ): ChatResponse {
-    if (!act || !this.turnMeta?.enabled) return { text, source, contextPolicy };
+    if (!act || !this.turnMeta) return { text, source, contextPolicy };
 
     return {
       text,

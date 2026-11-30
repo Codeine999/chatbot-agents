@@ -33,7 +33,7 @@ import { detectPhatic } from './utils/phatic';
 import { decidePhatic } from './utils/phatic-policy';
 import { roomStateOf, type TurnMeta } from '../state/turn-meta.store';
 import {
-  TURN_UNDERSTANDING_OFF,
+  DEFAULT_TURN_UNDERSTANDING_CONFIG,
   readTurnUnderstandingConfig,
   type TurnUnderstandingConfig,
 } from '../state/turn-understanding.config';
@@ -56,7 +56,7 @@ export class IntentRouterService {
   ) {
     this.turnUnderstanding = config
       ? readTurnUnderstandingConfig(config)
-      : TURN_UNDERSTANDING_OFF;
+      : DEFAULT_TURN_UNDERSTANDING_CONFIG;
   }
 
   async resolve(
@@ -128,6 +128,7 @@ export class IntentRouterService {
       confidence: rule.confidence,
       reason: rule.reason ?? null,
     });
+    
     this.decisionTrace?.note('gate', {
       verdict: gate.kind,
       inRegister,
@@ -173,15 +174,13 @@ export class IntentRouterService {
   /**
    * A bare acknowledgement ("ครับ", "👍", "??") is answered from state with no
    * search and no model, or left alone when it answers something. Null when
-   * the fast path is off or the message is not purely phatic.
+   * the message is not purely phatic.
    */
   private phaticDecision(
     input: string,
     meta: TurnMeta = {},
     handoffPending = false,
   ): RouteDecision | null {
-    if (!this.turnUnderstanding.phaticEnabled) return null;
-
     const phatic = detectPhatic(input);
     if (!phatic) return null;
 

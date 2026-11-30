@@ -1,20 +1,17 @@
 import type { ConfigService } from '@nestjs/config';
+import { parseAutoMuteWhenReplySec } from '../../session/user-session.service';
 import {
   DEFAULT_PHATIC_LIMITS,
   type PhaticLimits,
 } from '../intent/utils/phatic-policy';
 
 export type TurnUnderstandingConfig = Readonly<{
-  /** `PHATIC_FAST_PATH_ENABLED`: bare acknowledgements skip retrieval and models. */
-  phaticEnabled: boolean;
   /** `TURN_META_TTL_SEC`: how long a room's last-turn facts are kept. */
   turnMetaTtlSec: number;
   limits: PhaticLimits;
 }>;
 
-/** Everything off: the behaviour of a deployment that never set the flags. */
-export const TURN_UNDERSTANDING_OFF: TurnUnderstandingConfig = {
-  phaticEnabled: false,
+export const DEFAULT_TURN_UNDERSTANDING_CONFIG: TurnUnderstandingConfig = {
   turnMetaTtlSec: 86400,
   limits: DEFAULT_PHATIC_LIMITS,
 };
@@ -22,11 +19,14 @@ export const TURN_UNDERSTANDING_OFF: TurnUnderstandingConfig = {
 export function readTurnUnderstandingConfig(
   config: ConfigService,
 ): TurnUnderstandingConfig {
+  const autoMuteSec = parseAutoMuteWhenReplySec(
+    config.get<unknown>('AUTO_MUTE_WHEN_REPLY'),
+  );
+
   return {
-    phaticEnabled: booleanFlag(config, 'PHATIC_FAST_PATH_ENABLED', true),
     turnMetaTtlSec: positiveInteger(
       config.get<unknown>('TURN_META_TTL_SEC'),
-      TURN_UNDERSTANDING_OFF.turnMetaTtlSec,
+      DEFAULT_TURN_UNDERSTANDING_CONFIG.turnMetaTtlSec,
     ),
     limits: {
       recentWindowSec: positiveInteger(
@@ -35,7 +35,7 @@ export function readTurnUnderstandingConfig(
       ),
       adminActiveWindowSec: positiveInteger(
         config.get<unknown>('ADMIN_ACTIVE_WINDOW_SEC'),
-        DEFAULT_PHATIC_LIMITS.adminActiveWindowSec,
+        autoMuteSec,
       ),
       handoffPingCooldownSec: positiveInteger(
         config.get<unknown>('HANDOFF_PING_COOLDOWN_SEC'),
@@ -47,27 +47,6 @@ export function readTurnUnderstandingConfig(
       ),
     },
   };
-}
-
-/** Same strictness as CommerceFeatureService: a typo must not silently flip the flag. */
-function booleanFlag(
-  config: ConfigService,
-  key: string,
-  fallback = false,
-): boolean {
-  const raw = config.get<unknown>(key);
-  if (raw === undefined || raw === null) return fallback;
-  if (typeof raw === 'string' && raw.trim() === '') return fallback;
-  if (
-    typeof raw !== 'boolean' &&
-    (typeof raw !== 'string' || !/^(true|false)$/i.test(raw.trim()))
-  ) {
-    throw new Error(`${key} must be true or false`);
-  }
-  return (
-    raw === true ||
-    (typeof raw === 'string' && raw.trim().toLowerCase() === 'true')
-  );
 }
 
 function positiveInteger(value: unknown, fallback: number): number {

@@ -16,7 +16,7 @@ export type PhaticLimits = Readonly<{
 
 export const DEFAULT_PHATIC_LIMITS: PhaticLimits = {
   recentWindowSec: 1800,
-  adminActiveWindowSec: 1800,
+  adminActiveWindowSec: 600,
   handoffPingCooldownSec: 900,
   handoffWaitingMaxAgeSec: 86400,
 };
@@ -89,7 +89,10 @@ export function decidePhatic(
 
   // 2. Never answer an acknowledgement of an acknowledgement, but only while
   //    it is recent: TurnMeta lives a day and a customer may come back.
-  if (meta.lastAct === 'ACKED' && recent(meta.lastActAt)) return SILENT;
+  //    A ping ("ฮัลโหล", "ยังอยู่ไหม", "???") is calling for attention, not an ack.
+  if (kind !== 'PING' && meta.lastAct === 'ACKED' && recent(meta.lastActAt)) {
+    return SILENT;
+  }
 
   // 3. Waiting for staff: say so once per cooldown, never invent progress.
   if (

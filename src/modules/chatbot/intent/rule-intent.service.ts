@@ -3,11 +3,6 @@ import { IntentResult } from '../../../shared/contracts/chat.types';
 import { DETECT_GREET } from './utils/detect-greet';
 import { isCancelKeyword } from './utils/cancel-keyword';
 
-/**
- * Phrases that ask for a human. Matched as substrings of the lower-cased
- * message, so they must stay specific: never bare "แอดมิน" (a greeting, see
- * DETECT_GREET) and never bare "คุยกับคน" ("คุยกับคนขับ" is not a handoff).
- */
 export const HANDOFF_KEYWORDS: readonly string[] = [
   'ติดต่อแอดมิน',
   'คุยกับแอดมิน',
@@ -19,16 +14,17 @@ export const HANDOFF_KEYWORDS: readonly string[] = [
   'คุยกับพนักงาน',
   'ขอพนักงาน',
   'ขอคุยกับคน',
+  'คุยกับคน',
   'คุยกับคนจริง',
   'ขอคนจริง',
   'แจ้งปัญหา',
+  'ของหาย',
+  'แจ้งของหาย',
+  'ของหายครับ',
+  'คุยกับ customer service',
+  'ขอคุยกับcustomer service'
 ];
 
-/**
- * "ขอคุยกับคนขับ" asks for the driver, not for staff, yet it contains the
- * keyword "ขอคุยกับคน". The word is dropped before matching, so the rest of a
- * message ("ติดต่อแอดมินเรื่องคนขับ") still hands off.
- */
 const NOT_A_HUMAN_REQUEST = 'คนขับ';
 
 const asksForHuman = (input: string): boolean => {
@@ -77,16 +73,16 @@ export class RuleIntentService {
       };
     }
 
-    if (
-      ['สมัครยังไง', 'วิธีสมัคร', 'เปิดยูสยังไง'].some((k) => input.includes(k))
-    ) {
-      return {
-        intent: 'REGISTER_HOW_TO',
-        confidence: 0.9,
-        source: 'RULE',
-        reason: 'register how-to keyword',
-      };
-    }
+    // if (
+    //   ['สมัครยังไง', 'วิธีสมัคร', 'เปิดยูสยังไง'].some((k) => input.includes(k))
+    // ) {
+    //   return {
+    //     intent: 'REGISTER_HOW_TO',
+    //     confidence: 0.9,
+    //     source: 'RULE',
+    //     reason: 'register how-to keyword',
+    //   };
+    // }
 
     if (asksForHuman(input)) {
       return {
