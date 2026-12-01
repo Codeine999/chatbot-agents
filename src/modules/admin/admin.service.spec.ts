@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { Prisma } from '../../generated/prisma/client';
 import { FileStorageService } from '../../infra/storage/file-storage.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -12,6 +13,7 @@ import type {
   AuthenticatedAdmin,
 } from '../../shared/guards/admin-auth.types';
 import { AdminService } from './admin.service';
+import { ChangePasswordDto } from './dto/change-password.dto';
 
 const fileStorage = {
   remove: jest.fn().mockResolvedValue(undefined),
@@ -220,5 +222,113 @@ describe('AdminService update/delete', () => {
     await expect(
       blocked.service.deleteAdmin(actor('dev'), 't'),
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe('AdminService.changeOwnPassword', () => {
+  type UpdateArgs = { where: { id: string }; data: { password: string } };
+
+  const setup = async (stored: string | null) => {
+    const hash = stored === null ? null : await bcrypt.hash(stored, 4);
+    const findUnique = jest
+      .fn()
+      .mockResolvedValue(hash === null ? null : { id: 'me', password: hash });
+    const update = jest
+      .fn<Promise<unknown>, [UpdateArgs]>()
+      .mockResolvedValue({ id: 'me' });
+    const prisma = {
+      adminMember: { findUnique, update },
+    } as unknown as PrismaService;
+    return { service: new AdminService(prisma, fileStorage), update };
+  };
+
+  const body = {
+    currentPassword: 'old-secret',
+    newPassword: 'new-secret-1',
+    confirmPassword: 'new-secret-1',
+  };
+
+  it('stores a bcrypt hash of the new password after checking the old one', async () => {
+    const { service, update } = await setup('old-secret');
+
+    await expect(service.changeOwnPassword('me', body)).resolves.toEqual({
+      changed: true,
+    });
+
+    const { where, data } = update.mock.calls[0][0];
+    expect(where).toEqual({ id: 'me' });
+    expect(data.password).not.toBe('new-secret-1');
+    await expect(bcrypt.compare('new-secret-1', data.password)).resolves.toBe(
+      true,
+    );
+  });
+
+  it('rejects a wrong current password with 400 and changes nothing', async () => {
+    const { service, update } = await setup('something-else');
+
+    await expect(service.changeOwnPassword('me', body)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('404s when the account is gone', async () => {
+    const { service } = await setup(null);
+
+    await expect(service.changeOwnPassword('me', body)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+});
+
+describe('ChangePasswordDto', () => {
+  const parse = (input: Record<string, unknown>) =>
+    ChangePasswordDto.schema.safeParse(input);
+
+  it('needs the new password typed twice the same', () => {
+    expect(
+      parse({
+        currentPassword: 'old-secret',
+        newPassword: 'new-secret-1',
+        confirmPassword: 'new-secret-2',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('refuses a new password that is too short or equal to the old one', () => {
+    expect(
+      parse({
+        currentPassword: 'old',
+        newPassword: 'short',
+        confirmPassword: 'short',
+      }).success,
+    ).toBe(false);
+    expect(
+      parse({
+        currentPassword: 'same-secret',
+        newPassword: 'same-secret',
+        confirmPassword: 'same-secret',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects an oversized current password', () => {
+    expect(
+      parse({
+        currentPassword: 'a'.repeat(129),
+        newPassword: 'new-secret-1',
+        confirmPassword: 'new-secret-1',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a valid change', () => {
+    expect(
+      parse({
+        currentPassword: 'old-secret',
+        newPassword: 'new-secret-1',
+        confirmPassword: 'new-secret-1',
+      }).success,
+    ).toBe(true);
   });
 });

@@ -46,13 +46,18 @@ describe('FacebookPageStatsService.followers', () => {
   });
 
   it.each([
-    [190, 'token'],
-    [10, 'permission'],
-    [100, 'permission'],
-    [200, 'permission'],
-    [4, 'error'],
-  ])('maps Graph error %i to %s', async (code, reason) => {
-    fetchMock.mockResolvedValue(json({ error: { code } }, 400));
+    [190, undefined, 'token'],
+    [10, undefined, 'permission'],
+    [200, undefined, 'permission'],
+    [299, undefined, 'permission'],
+    [100, 33, 'permission'],
+    [100, undefined, 'error'],
+    [100, 2018, 'error'],
+    [4, undefined, 'error'],
+  ])('maps Graph error %i/%s to %s', async (code, subcode, reason) => {
+    fetchMock.mockResolvedValue(
+      json({ error: { code, error_subcode: subcode } }, 400),
+    );
     await expect(build().followers('c')).resolves.toMatchObject({
       status: 'unavailable',
       followers: null,
@@ -71,5 +76,52 @@ describe('FacebookPageStatsService.followers', () => {
       followers: null,
       reason: 'error',
     });
+  });
+
+  it('caches ready follower counts briefly and refreshes after TTL', async () => {
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const service = build();
+      fetchMock
+        .mockResolvedValueOnce(json({ name: 'Shop', followers_count: 42 }))
+        .mockResolvedValueOnce(json({ name: 'Shop', followers_count: 45 }));
+
+      await expect(service.followers('c')).resolves.toMatchObject({
+        status: 'ready',
+        followers: 42,
+      });
+      nowSpy.mockReturnValue(1_060_000);
+      await expect(service.followers('c')).resolves.toMatchObject({
+        status: 'ready',
+        followers: 42,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(1_120_001);
+      await expect(service.followers('c')).resolves.toMatchObject({
+        status: 'ready',
+        followers: 45,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('never caches unavailable responses so a fixed token recovers immediately', async () => {
+    const service = build();
+    fetchMock
+      .mockResolvedValueOnce(json({ error: { code: 190 } }, 400))
+      .mockResolvedValueOnce(json({ name: 'Shop', followers_count: 42 }));
+
+    await expect(service.followers('c')).resolves.toMatchObject({
+      status: 'unavailable',
+      reason: 'token',
+    });
+    await expect(service.followers('c')).resolves.toMatchObject({
+      status: 'ready',
+      followers: 42,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

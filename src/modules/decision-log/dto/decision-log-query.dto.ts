@@ -1,6 +1,9 @@
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
-import { DECISION_ANSWER_TYPES } from '../types/decision-log.types';
+import {
+  DECISION_ANSWER_TYPES,
+  DECISION_CHANNELS,
+} from '../types/decision-log.types';
 
 /** Empty query-string values mean "not sent". */
 export const blank = (value: unknown) =>
@@ -57,6 +60,23 @@ export class DecisionLogSummaryQueryDto extends createZodDto(
     bucket: z.preprocess(
       blank,
       z.coerce.number().min(0.01).max(0.25).default(0.05),
+    ),
+  }),
+) {}
+
+/** The dev report: turns with how each one was decided, plus answer counts. */
+export class DecisionLogReportQueryDto extends createZodDto(
+  z.object({
+    from: optional(instant),
+    to: optional(instant),
+    channel: optional(z.enum(DECISION_CHANNELS)),
+    /** Narrows the rows only; the counts always cover both. */
+    isFallback: queryBoolean,
+    /** Rows strictly older than this row id (keyset pagination). */
+    cursor: optional(z.string().uuid()),
+    limit: z.preprocess(
+      blank,
+      z.coerce.number().int().min(1).max(100).default(20),
     ),
   }),
 ) {}

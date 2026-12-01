@@ -3,6 +3,7 @@ import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CompanyService } from '../admin/company/company.service';
 import type {
+  DecisionLogReportQueryDto,
   DecisionLogSummaryQueryDto,
   ListDecisionLogsQueryDto,
 } from './dto/decision-log-query.dto';
@@ -33,6 +34,87 @@ const listSelect = {
   latencyMs: true,
   status: true,
 } satisfies Prisma.DecisionLogSelect;
+
+const reportSelect = {
+  id: true,
+  createdAt: true,
+  channel: true,
+  messageType: true,
+  status: true,
+  inputText: true,
+  responseText: true,
+  action: true,
+  intent: true,
+  routeSource: true,
+  routeConfidence: true,
+  routeReason: true,
+  retrievalQuery: true,
+  retrievalRoute: true,
+  matchType: true,
+  retrievalFallbackReason: true,
+  topVectorSimilarity: true,
+  topLexicalScore: true,
+  candidateCount: true,
+  answerType: true,
+  answerMode: true,
+  isFallback: true,
+  fallbackReason: true,
+  handoffRequested: true,
+  responseSource: true,
+  latencyMs: true,
+} satisfies Prisma.DecisionLogSelect;
+
+type ReportRow = Prisma.DecisionLogGetPayload<{ select: typeof reportSelect }>;
+
+/**
+ * Answer types the report counts on their own, keyed by the field name it
+ * reports them under. Every other answered type is summed under `other`.
+ */
+const COUNTED_ANSWER_TYPES = {
+  general: 'GENERAL',
+  knowledge: 'KNOWLEDGE',
+  microKnowledge: 'MICRO_KNOWLEDGE',
+  mixedKnowledge: 'MIXED_KNOWLEDGE',
+} as const;
+
+const COUNTED_TYPE_SET: ReadonlySet<string> = new Set(
+  Object.values(COUNTED_ANSWER_TYPES),
+);
+
+function toReportItem(row: ReportRow) {
+  return {
+    id: row.id,
+    createdAt: row.createdAt,
+    channel: row.channel,
+    messageType: row.messageType,
+    status: row.status,
+    question: row.inputText,
+    answer: row.responseText,
+    route: {
+      action: row.action,
+      intent: row.intent,
+      source: row.routeSource,
+      confidence: row.routeConfidence,
+      reason: row.routeReason,
+    },
+    retrieval: {
+      query: row.retrievalQuery,
+      route: row.retrievalRoute,
+      matchType: row.matchType,
+      fallbackReason: row.retrievalFallbackReason,
+      topVectorSimilarity: row.topVectorSimilarity,
+      topLexicalScore: row.topLexicalScore,
+      candidateCount: row.candidateCount,
+    },
+    answerType: row.answerType,
+    answerMode: row.answerMode,
+    isFallback: row.isFallback,
+    fallbackReason: row.fallbackReason,
+    handoffRequested: row.handoffRequested,
+    responseSource: row.responseSource,
+    latencyMs: row.latencyMs,
+  };
+}
 
 /** Admin reads of the decision log, always scoped to the admin's company. */
 @Injectable()
@@ -86,6 +168,87 @@ export class DecisionLogQueryService {
     const items = rows.slice(0, query.limit);
     return {
       items,
+      nextCursor: rows.length > query.limit ? items[items.length - 1].id : null,
+    };
+  }
+
+  /**
+   * Turns newest first with how each was routed, searched and answered, plus
+   * counts for the same channel and window. `general` / `knowledge` /
+   * `microKnowledge` / `mixedKnowledge` count answered turns only: a fallback
+   * keeps the answer type it was heading for, so it is counted under
+   * `fallback` instead. `other` is every remaining answered turn (rule, menu,
+   * image, handoff, product while it is off, ...), so the counts always add
+   * up to `total`.
+   */
+  async report(query: DecisionLogReportQueryDto) {
+    const companyId = await this.companies.getCompanyId();
+    const scope: Prisma.DecisionLogWhereInput = {
+      companyId,
+      ...(query.channel ? { channel: query.channel } : {}),
+      ...(query.from || query.to
+        ? {
+            createdAt: {
+              ...(query.from ? { gte: query.from } : {}),
+              ...(query.to ? { lte: query.to } : {}),
+            },
+          }
+        : {}),
+    };
+    const where: Prisma.DecisionLogWhereInput = {
+      ...scope,
+      ...(query.isFallback !== undefined
+        ? { isFallback: query.isFallback }
+        : {}),
+    };
+    if (query.cursor) {
+      const cursor = await this.prisma.decisionLog.findFirst({
+        where: { id: query.cursor, companyId },
+        select: { createdAt: true, id: true },
+      });
+      if (!cursor) throw new NotFoundException('Decision log cursor not found');
+      where.OR = [
+        { createdAt: { lt: cursor.createdAt } },
+        { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+      ];
+    }
+
+    const [rows, groups] = await Promise.all([
+      this.prisma.decisionLog.findMany({
+        where,
+        select: reportSelect,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: query.limit + 1,
+      }),
+      this.prisma.decisionLog.groupBy({
+        by: ['answerType', 'isFallback'],
+        where: scope,
+        _count: { _all: true },
+      }),
+    ]);
+
+    const sum = (keep: (group: (typeof groups)[number]) => boolean) =>
+      groups
+        .filter(keep)
+        .reduce((total, group) => total + group._count._all, 0);
+    const counts = {
+      total: sum(() => true),
+      fallback: sum((group) => group.isFallback),
+      ...(Object.fromEntries(
+        Object.entries(COUNTED_ANSWER_TYPES).map(([key, type]) => [
+          key,
+          sum((group) => !group.isFallback && group.answerType === type),
+        ]),
+      ) as Record<keyof typeof COUNTED_ANSWER_TYPES, number>),
+      other: sum(
+        (group) => !group.isFallback && !COUNTED_TYPE_SET.has(group.answerType),
+      ),
+    };
+
+    const items = rows.slice(0, query.limit);
+    return {
+      counts,
+      items: items.map(toReportItem),
       nextCursor: rows.length > query.limit ? items[items.length - 1].id : null,
     };
   }

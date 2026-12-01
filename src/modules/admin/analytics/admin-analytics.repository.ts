@@ -138,7 +138,9 @@ export class AdminAnalyticsRepository {
   }
 
   /**
-   * Message counts per sender and channel. Enum literals are the mapped
+   * Message counts per sender and channel. `admin` is a message an admin sent:
+   * its sender is `admin` (which survives the account being deleted) or it
+   * names an AdminMember in `sentByAdminId`. Enum literals are the mapped
    * database labels (`LineChatSender` and `ChannelMessageSender` are `@map`ped
    * to lowercase), not the Prisma client names.
    *
@@ -161,6 +163,7 @@ export class AdminAnalyticsRepository {
           ${this.bucketOf(Prisma.sql`h."createdAt"`, range)} AS "bucketStart",
           'line' AS "channel",
           CASE
+            WHEN h."sentByAdminId" IS NOT NULL THEN 'admin'
             WHEN h."sender" = 'system'
               AND d."context" -> 'response' ->> 'source' IN ('AI', 'KNOWLEDGE')
               THEN 'ai'
@@ -175,7 +178,10 @@ export class AdminAnalyticsRepository {
         SELECT
           ${this.bucketOf(Prisma.sql`m."createdAt"`, range)} AS "bucketStart",
           'facebook' AS "channel",
-          m."sender"::text AS "sender"
+          CASE
+            WHEN m."sentByAdminId" IS NOT NULL THEN 'admin'
+            ELSE m."sender"::text
+          END AS "sender"
         FROM "channelMessages" m
         JOIN "channelConversations" c ON c."id" = m."conversationId"
         WHERE ${this.withinRange(Prisma.sql`m."createdAt"`, range)}

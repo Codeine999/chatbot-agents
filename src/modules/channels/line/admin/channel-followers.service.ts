@@ -12,14 +12,12 @@ type SenderCounts = {
   total: number;
 };
 
-/** `sent` is everything we sent: AI answers, admin replies, fixed bot replies. */
+/**
+ * `sent` is only what an admin sent. AI answers and fixed bot replies are under
+ * `automated`, so `total` = `received` + `sent` + both of those.
+ */
 function toMessageCounts({ user, ai, admin, system, total }: SenderCounts) {
-  return {
-    total,
-    received: user,
-    sent: total - user,
-    sentBy: { ai, admin, system },
-  };
+  return { total, received: user, sent: admin, automated: { ai, system } };
 }
 
 /**

@@ -14,6 +14,7 @@ import { AdminGuard } from '../../shared/guards/admin-guard.decorator';
 import { AdminService } from './admin.service';
 import { AdminAuthService } from './auth/admin-auth.service';
 import { CreateAdminDto } from './auth/dto/create-admin.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { AdminIdParamDto, UpdateAdminDto } from './dto/update-admin.dto';
 
 @AdminGuard()
@@ -52,6 +53,15 @@ export class AdminController {
   @Delete(':id')
   deleteAdmin(@Req() request: AdminRequest, @Param() params: AdminIdParamDto) {
     return this.adminService.deleteAdmin(request.admin!, params.id);
+  }
+
+  /** Every role may change its own password; it needs the current one. */
+  @Patch('profile/password')
+  changeOwnPassword(
+    @Req() request: AdminRequest,
+    @Body() body: ChangePasswordDto,
+  ) {
+    return this.adminService.changeOwnPassword(request.admin!.id, body);
   }
 
   @Post('profile/image')

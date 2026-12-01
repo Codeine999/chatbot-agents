@@ -98,7 +98,7 @@ describe('ChannelFollowersService.overview', () => {
     });
   });
 
-  it('counts received and sent for today and this month', async () => {
+  it('counts only admin messages as sent, for today and this month', async () => {
     const result = await build().service.overview(NOW);
 
     expect(result.line[0].messages).toEqual({
@@ -108,21 +108,21 @@ describe('ChannelFollowersService.overview', () => {
       today: {
         total: 2,
         received: 1,
-        sent: 1,
-        sentBy: { ai: 1, admin: 0, system: 0 },
+        sent: 0,
+        automated: { ai: 1, system: 0 },
       },
       thisMonth: {
         total: 12,
         received: 6,
-        sent: 6,
-        sentBy: { ai: 4, admin: 1, system: 1 },
+        sent: 1,
+        automated: { ai: 4, system: 1 },
       },
     });
     // No Facebook message today is a real zero.
     expect(result.facebook[0].messages.today.total).toBe(0);
     expect(result.facebook[0].messages.thisMonth).toMatchObject({
       received: 2,
-      sent: 2,
+      sent: 0,
     });
   });
 
