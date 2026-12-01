@@ -41,8 +41,18 @@ const BUCKET_LABEL: Record<AnalyticsInterval, string> = {
   year: 'YYYY',
 };
 
+/** Channels the chat report counts, as reported in `ChatActivityRow.channel`. */
+export const CHAT_ACTIVITY_CHANNELS = ['line', 'facebook'] as const;
+
+export type ChatActivityChannel = (typeof CHAT_ACTIVITY_CHANNELS)[number];
+
+/**
+ * One bucket and channel. A bucket with no messages on any channel arrives
+ * once with `channel = null` and zero counts.
+ */
 export type ChatActivityRow = {
   timestamp: string;
+  channel: ChatActivityChannel | null;
   user: number;
   ai: number;
   admin: number;
@@ -128,14 +138,20 @@ export class AdminAnalyticsRepository {
   }
 
   /**
-   * Message counts per sender. Enum literals are the mapped database labels
-   * (`LineChatSender` is `@map`ped to lowercase), not the Prisma client names.
+   * Message counts per sender and channel. Enum literals are the mapped
+   * database labels (`LineChatSender` and `ChannelMessageSender` are `@map`ped
+   * to lowercase), not the Prisma client names.
    *
-   * Delivery finalization stores every bot reply as `system`, so `ai` is told
-   * apart by the chatbot's `response.source` kept on the delivery row: `AI`
-   * and `KNOWLEDGE` are generated answers. `RULE`, `SYSTEM` and
+   * LINE: delivery finalization stores every bot reply as `system`, so `ai` is
+   * told apart by the chatbot's `response.source` kept on the delivery row:
+   * `AI` and `KNOWLEDGE` are generated answers. `RULE`, `SYSTEM` and
    * `REGISTRATION` are fixed replies (menus, registration steps, notices) and
-   * stay under `system`.
+   * stay under `system`. History only holds replies LINE accepted.
+   *
+   * Facebook: the sender is stored already split (`ai` for AI/KNOWLEDGE
+   * answers). An outgoing message counts only once Facebook accepted it
+   * (`SENT`), to match LINE; pending, failed and empty (silent) replies are
+   * not traffic. The App channel is the back-office test chat and is left out.
    */
   async chatActivity(range: AnalyticsRange): Promise<ChatActivityRow[]> {
     return this.prisma.$queryRaw<ChatActivityRow[]>(Prisma.sql`
@@ -143,6 +159,7 @@ export class AdminAnalyticsRepository {
       messages AS (
         SELECT
           ${this.bucketOf(Prisma.sql`h."createdAt"`, range)} AS "bucketStart",
+          'line' AS "channel",
           CASE
             WHEN h."sender" = 'system'
               AND d."context" -> 'response' ->> 'source' IN ('AI', 'KNOWLEDGE')
@@ -154,20 +171,32 @@ export class AdminAnalyticsRepository {
         WHERE ${this.withinRange(Prisma.sql`h."createdAt"`, range)}
           -- Rows from a chat history import are past traffic, not activity.
           AND h."source" = 'live'
+        UNION ALL
+        SELECT
+          ${this.bucketOf(Prisma.sql`m."createdAt"`, range)} AS "bucketStart",
+          'facebook' AS "channel",
+          m."sender"::text AS "sender"
+        FROM "channelMessages" m
+        JOIN "channelConversations" c ON c."id" = m."conversationId"
+        WHERE ${this.withinRange(Prisma.sql`m."createdAt"`, range)}
+          AND c."channel" = 'FACEBOOK'
+          AND (m."sender" = 'user' OR m."status" = 'SENT')
       ),
       counts AS (
         SELECT
           "bucketStart",
+          "channel",
           COUNT(*) FILTER (WHERE "sender" = 'user')   AS "user",
           COUNT(*) FILTER (WHERE "sender" = 'ai')     AS "ai",
           COUNT(*) FILTER (WHERE "sender" = 'admin')  AS "admin",
           COUNT(*) FILTER (WHERE "sender" = 'system') AS "system",
           COUNT(*)                                    AS "total"
         FROM messages
-        GROUP BY 1
+        GROUP BY 1, 2
       )
       SELECT
         ${this.labelOf(range)} AS "timestamp",
+        counts."channel"                  AS "channel",
         COALESCE(counts."user", 0)::int   AS "user",
         COALESCE(counts."ai", 0)::int     AS "ai",
         COALESCE(counts."admin", 0)::int  AS "admin",
@@ -175,7 +204,7 @@ export class AdminAnalyticsRepository {
         COALESCE(counts."total", 0)::int  AS "total"
       FROM buckets
       LEFT JOIN counts ON counts."bucketStart" = buckets."bucketStart"
-      ORDER BY buckets."bucketStart"
+      ORDER BY buckets."bucketStart", counts."channel"
     `);
   }
 
