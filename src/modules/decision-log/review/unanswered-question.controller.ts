@@ -25,11 +25,11 @@ import { UnansweredQuestionService } from './unanswered-question.service';
 /**
  * Customer questions the bot could not answer (fallback turns), and turning
  * them into knowledge. Bodies are those of the admin knowledge endpoints; the
- * customer's text is added first to `questionExamples`. Same roles as the
- * decision log: these rows hold customer messages, and knowledge writes are
+ * customer's text is added first to `questionExamples`. Open to every admin
+ * role, unlike the rest of the decision log (dev, owner). Knowledge writes are
  * billed embeddings.
  */
-@AdminGuard('dev', 'owner')
+@AdminGuard()
 @Controller('api/admin/decision-logs/unanswered')
 export class UnansweredQuestionController {
   constructor(private readonly questions: UnansweredQuestionService) {}
