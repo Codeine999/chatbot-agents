@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  Injectable,
+  PayloadTooLargeException,
+} from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import { ZodValidationException } from 'nestjs-zod';
 import type { z } from 'zod';
@@ -61,11 +66,7 @@ export class MultipartUploadService {
         }
 
         const buffer = await part.toBuffer();
-        if (part.file.truncated) {
-          throw new BadRequestException(
-            `File "${part.filename}" exceeds the upload size limit`,
-          );
-        }
+        if (part.file.truncated) throw this.fileTooLarge(options);
 
         files.set(part.fieldname, {
           fieldname: part.fieldname,
@@ -77,13 +78,23 @@ export class MultipartUploadService {
         });
       }
     } catch (error) {
-      if (error instanceof BadRequestException) throw error;
+      if (error instanceof HttpException) throw error;
+      // @fastify/multipart throws this from toBuffer() past `fileSize`.
+      if ((error as { code?: unknown })?.code === 'FST_REQ_FILE_TOO_LARGE')
+        throw this.fileTooLarge(options);
       throw new BadRequestException(
         options.invalidMultipartMessage ?? 'Invalid multipart form data',
       );
     }
 
     return { fields, files };
+  }
+
+  private fileTooLarge(options: ParseMultipartOptions) {
+    return new PayloadTooLargeException(
+      options.fileTooLargeMessage ??
+        `File exceeds the upload size limit (${Math.floor(options.maxFileSize / 1024 / 1024)}MB)`,
+    );
   }
 
   toDtoPayload(payload: MultipartPayload): Record<string, unknown> {

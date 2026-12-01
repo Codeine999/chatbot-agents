@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
@@ -77,6 +78,7 @@ export class AdminImageUploadService {
         maxFields: 1,
         notMultipartMessage: 'Send the image as multipart field "image"',
         invalidMultipartMessage: 'Invalid multipart image upload',
+        fileTooLargeMessage: `The image must be ${OUTBOUND_IMAGE_MAX_BYTES / 1024 / 1024}MB or smaller`,
       },
     );
     return { bytes: image.buffer, clientRequestId };
@@ -92,7 +94,9 @@ export class AdminImageUploadService {
       prepared = await prepareOutboundImage(bytes);
     } catch (error) {
       if (error instanceof InvalidOutboundImageError)
-        throw new BadRequestException(error.message);
+        throw error.reason === 'TOO_MANY_PIXELS'
+          ? new PayloadTooLargeException(error.message)
+          : new BadRequestException(error.message);
       throw error;
     }
 
