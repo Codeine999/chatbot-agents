@@ -9,6 +9,7 @@ import {
   type FollowerRow,
 } from './admin-analytics.repository';
 import {
+  resolveAnalyticsQueryDefaults,
   toAnalyticsRange,
   type AnalyticsRange,
   type GetAdminAnalyticsQueryDto,
@@ -108,6 +109,23 @@ export class AdminAnalyticsService {
       channels: CHAT_ACTIVITY_CHANNELS,
       totals,
       series,
+    };
+  }
+
+  /**
+   * Messages per channel for today and for this month so far, in the reporting
+   * timezone. Same counting rules as the chat chart.
+   */
+  async getChannelMessageCounts(now = new Date()) {
+    const query = resolveAnalyticsQueryDefaults({ interval: 'day' }, now);
+    const chat = await this.getChatActivity(query);
+    return {
+      month: query.to.slice(0, 7),
+      date: query.to,
+      timezone: chat.range.timezone,
+      // The daily series ends on `query.to`, which is today.
+      today: chat.series.at(-1)?.channels ?? this.emptyChannels(),
+      thisMonth: chat.totals.channels,
     };
   }
 

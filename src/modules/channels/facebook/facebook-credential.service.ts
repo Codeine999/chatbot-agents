@@ -74,6 +74,20 @@ export class FacebookCredentialService {
     });
   }
 
+  /** The company's connected Page: its stored row, else the FACEBOOK_* Page. */
+  async forCompany(companyId: string): Promise<FacebookCredentials | null> {
+    return this.lookup(`company:${companyId}`, async () => {
+      const row = await this.prisma.facebookChannel.findUnique({
+        where: { companyId },
+      });
+      if (row) return this.fromRow(row);
+      const env = this.env.values;
+      if (!env) return null;
+      const fallback = await this.fromEnv(env.pageId);
+      return fallback?.companyId === companyId ? fallback : null;
+    });
+  }
+
   /** The legacy URL without a channelKey: env settings only. */
   async forLegacyUrl(): Promise<FacebookCredentials | null> {
     const env = this.env.values;

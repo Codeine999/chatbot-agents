@@ -2,6 +2,7 @@ import { Controller, Get, Req } from '@nestjs/common';
 import { AdminGuard } from '../../../../shared/guards/admin-guard.decorator';
 import type { AdminRequest } from '../../../admin/admin-jwt-auth.guard';
 import { CompanyService } from '../../../admin/company/company.service';
+import { ChannelFollowersService } from './channel-followers.service';
 import { LineAdminService } from './line-admin.service';
 
 @AdminGuard()
@@ -10,6 +11,7 @@ export class LineAdminController {
   constructor(
     private readonly companyService: CompanyService,
     private readonly lineAdminService: LineAdminService,
+    private readonly channelFollowers: ChannelFollowersService,
   ) {}
 
   /** `aiProviderSettings` carries full model ids for `dev`; others get the family only. */
@@ -18,43 +20,13 @@ export class LineAdminController {
     return this.lineAdminService.getBotInfo(request.admin?.role === 'dev');
   }
 
+  /**
+   * Followers and message counts per channel (`line`, `facebook`). The
+   * top-level fields are LINE's, as before.
+   */
   @Get('followers')
-  async getFollowers() {
-    const now = new Date();
-    const insight = await this.lineAdminService.getFollowerInsight(
-      this.formatDate(now),
-    );
-
-    if (insight.status !== 'ready' || insight.followers === undefined) {
-      return {
-        status: insight.status,
-        followers: null,
-        targetedReaches: null,
-        blocks: null,
-        changePercent: null,
-        sinceDate: null,
-      };
-    }
-
-    await this.companyService.recordFollowerSnapshot(now, {
-      followerCount: insight.followers,
-      targetedReaches: insight.targetedReaches,
-      blockCount: insight.blocks,
-    });
-
-    const change = await this.companyService.getFollowerChange(
-      insight.followers,
-      now,
-    );
-
-    return {
-      status: insight.status,
-      followers: insight.followers,
-      targetedReaches: insight.targetedReaches ?? null,
-      blocks: insight.blocks ?? null,
-      changePercent: change.changePercent,
-      sinceDate: change.sinceDate,
-    };
+  getFollowers() {
+    return this.channelFollowers.overview();
   }
 
   @Get('message-usage')
@@ -68,12 +40,5 @@ export class LineAdminController {
       sentThisMonth,
       quotaUsed: quota.totalUsage,
     };
-  }
-
-  private formatDate(date: Date): string {
-    const year = date.getUTCFullYear();
-    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(date.getUTCDate()).padStart(2, '0');
-    return `${year}${month}${day}`;
   }
 }

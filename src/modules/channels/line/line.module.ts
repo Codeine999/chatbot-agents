@@ -27,6 +27,9 @@ import { LineHandoffHandler } from './handoff/line-handoff.handler';
 import { StorageModule } from '../../../infra/storage/storage.module';
 import { LineImageArchiveService } from './media/line-image-archive.service';
 import { LineChatImportQueueModule } from './chat-import/line-chat-import-queue.module';
+import { AdminAnalyticsModule } from '../../admin/analytics/admin-analytics.module';
+import { FacebookModule } from '../facebook/facebook.module';
+import { ChannelFollowersService } from './admin/channel-followers.service';
 
 @Module({
   imports: [
@@ -40,6 +43,8 @@ import { LineChatImportQueueModule } from './chat-import/line-chat-import-queue.
     StorageModule,
     AdminImageUploadModule,
     LineChatImportQueueModule,
+    AdminAnalyticsModule,
+    FacebookModule,
   ],
   controllers: [
     LineWebhookController,
@@ -51,6 +56,7 @@ import { LineChatImportQueueModule } from './chat-import/line-chat-import-queue.
   providers: [
     LineService,
     LineAdminService,
+    ChannelFollowersService,
     LineWebhookService,
     LineChannelAdapter,
     LineDeliveryService,

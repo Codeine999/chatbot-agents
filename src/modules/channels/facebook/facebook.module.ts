@@ -9,6 +9,7 @@ import { FacebookChannelAdminService } from './admin/facebook-channel-admin.serv
 import { FacebookConfig } from './facebook.config';
 import { FacebookConnector } from './facebook.connector';
 import { FacebookCredentialService } from './facebook-credential.service';
+import { FacebookPageStatsService } from './facebook-page-stats.service';
 
 /**
  * Facebook Messenger connector. Webhook:
@@ -30,6 +31,8 @@ import { FacebookCredentialService } from './facebook-credential.service';
     FacebookCredentialService,
     FacebookChannelAdminService,
     FacebookConnector,
+    FacebookPageStatsService,
   ],
+  exports: [FacebookPageStatsService],
 })
 export class FacebookModule {}
