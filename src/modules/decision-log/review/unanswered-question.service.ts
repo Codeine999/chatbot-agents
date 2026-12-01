@@ -29,6 +29,8 @@ import type {
 
 const MAX_QUESTION_EXAMPLES = 100;
 const MAX_QUESTION_LENGTH = 2_000;
+/** `reviewStatus` of a deleted question: stored, never listed or reviewable. */
+const DELETED = 'DELETED';
 
 const itemSelect = {
   id: true,
@@ -212,6 +214,24 @@ export class UnansweredQuestionService {
     });
     if (!updated.count) await this.explainMissing(id, companyId);
     return this.review(id);
+  }
+
+  /**
+   * Takes a question out of the unanswered list for good, in any status. Only
+   * a mark: the decision log row (usage and fallback statistics) and any
+   * knowledge made from it stay.
+   */
+  async remove(id: string, adminId?: string): Promise<void> {
+    const companyId = await this.companies.getCompanyId();
+    const { count } = await this.prisma.decisionLog.updateMany({
+      where: { id, ...unanswered(companyId) },
+      data: {
+        reviewStatus: DELETED,
+        reviewedAt: new Date(),
+        reviewedBy: adminId ?? null,
+      },
+    });
+    if (!count) throw new NotFoundException('Question not found');
   }
 
   private async create<T extends { questionExamples: string[] }>(
@@ -409,6 +429,8 @@ function unanswered(companyId: string) {
     isFallback: true,
     messageType: 'text',
     inputText: { not: null },
+    // `not` alone would also drop the open (null) rows.
+    AND: [{ OR: [{ reviewStatus: null }, { reviewStatus: { not: DELETED } }] }],
   } satisfies Prisma.DecisionLogWhereInput;
 }
 

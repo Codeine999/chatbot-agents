@@ -1,7 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Patch,
   Post,
@@ -98,5 +101,15 @@ export class UnansweredQuestionController {
     @Body() body: UpdateQuestionReviewDto,
   ) {
     return this.questions.updateReview(id, body, request.admin?.id);
+  }
+
+  /** Removes it from this list (all statuses); the decision log is kept. */
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  remove(
+    @Req() request: AdminRequest,
+    @Param() { id }: UnansweredQuestionIdParamDto,
+  ) {
+    return this.questions.remove(id, request.admin?.id);
   }
 }
