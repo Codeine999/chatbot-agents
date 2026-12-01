@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { StorageModule } from '../../../infra/storage/storage.module';
+import { AdminImageUploadModule } from '../media/admin-image-upload.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { NotificationModule } from '../../admin/notification/notification.module';
 import { ChatbotModule } from '../../chatbot/chatbot.module';
@@ -32,6 +33,7 @@ import { ChannelInboxService } from './inbox/channel-inbox.service';
     CommerceAccessModule,
     ChatEventsQueueModule,
     StorageModule,
+    AdminImageUploadModule,
   ],
   controllers: [ChannelWebhookController, ChannelInboxController],
   providers: [

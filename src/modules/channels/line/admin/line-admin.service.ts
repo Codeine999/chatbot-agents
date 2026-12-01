@@ -185,6 +185,23 @@ export class LineAdminService {
   }
 
   async pushText(lineUserId: string, text: string, retryKey: string = randomUUID()): Promise<void> {
+    await this.push(lineUserId, [{ type: 'text', text }], retryKey);
+  }
+
+  /** Both URLs must be https and stay reachable: LINE fetches them, not us. */
+  async pushImage(
+    lineUserId: string,
+    image: Readonly<{ originalContentUrl: string; previewImageUrl: string }>,
+    retryKey: string = randomUUID(),
+  ): Promise<void> {
+    await this.push(lineUserId, [{ type: 'image', ...image }], retryKey);
+  }
+
+  private async push(
+    lineUserId: string,
+    messages: readonly Record<string, string>[],
+    retryKey: string,
+  ): Promise<void> {
     // A failure here happens before LINE is called, so the push stays retryable.
     const accessToken = await this.getAccessToken();
 
@@ -195,15 +212,7 @@ export class LineAdminService {
         'Content-Type': 'application/json',
         'X-Line-Retry-Key': retryKey,
       },
-      body: JSON.stringify({
-        to: lineUserId,
-        messages: [
-          {
-            type: 'text',
-            text,
-          },
-        ],
-      }),
+      body: JSON.stringify({ to: lineUserId, messages }),
       signal: AbortSignal.timeout(this.httpTimeoutMs),
     });
 

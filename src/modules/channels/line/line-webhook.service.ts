@@ -26,6 +26,11 @@ import {
 } from '../../session/user-session.service';
 import * as claims from './worker/line-webhook-claim';
 import { FileStorageService } from '../../../infra/storage/file-storage.service';
+import type { LineDelivery } from '../../../generated/prisma/client';
+import {
+  AdminImageUploadService,
+  type AdminImageUpload,
+} from '../media/admin-image-upload.service';
 import {
   afterRoom,
   INBOX_ROOM_ORDER,
@@ -47,6 +52,7 @@ export class LineWebhookService {
     private readonly deliveryService: LineDeliveryService,
     private readonly sessions: UserSessionService,
     private readonly storage: FileStorageService,
+    private readonly images: AdminImageUploadService,
     @Optional() private readonly turnMeta?: TurnMetaStore,
   ) {}
 
@@ -284,49 +290,126 @@ export class LineWebhookService {
     body: SendLineMessageDto,
     sentByAdminId?: string,
   ) {
-    const conversation = await this.prisma.lineConversation.findUnique({
-      where: {
-        id: conversationId,
-      },
-      include: {
-        lineMember: true,
-      },
-    });
-
-    if (!conversation) {
-      throw new NotFoundException('LINE conversation not found');
-    }
-
-    const deliveryKey = `admin:${sentByAdminId}:${conversationId}:${body.clientRequestId ?? randomUUID()}`;
+    const conversation = await this.adminConversation(conversationId);
+    const key = this.adminDeliveryKey(
+      sentByAdminId,
+      conversationId,
+      body.clientRequestId,
+    );
     const delivery = await this.prisma.lineDelivery.upsert({
-      where: { key: deliveryKey },
+      where: { key },
       update: {},
       create: {
-        key: deliveryKey,
-        lineUserId: conversation.lineMember.lineUserId,
-        conversationId,
-        lineMemberId: conversation.lineMemberId,
+        ...conversation,
+        key,
         adminMemberId: sentByAdminId,
         text: body.text,
         method: 'PUSH',
       },
     });
-    if (delivery.text !== body.text)
+    if (delivery.mediaUrl || delivery.text !== body.text)
       throw new BadRequestException(
         'clientRequestId was already used for different text',
       );
+    return this.deliverAdmin(delivery);
+  }
+
+  /**
+   * Pushes an admin photo, through the same outbox as text: retried with one
+   * LINE retry key, and it mutes the bot like an admin text does. Repeating a
+   * clientRequestId resends the stored photo instead of uploading another.
+   */
+  async sendAdminImage(
+    conversationId: string,
+    upload: AdminImageUpload,
+    sentByAdminId?: string,
+  ) {
+    const conversation = await this.adminConversation(conversationId);
+    const key = this.adminDeliveryKey(
+      sentByAdminId,
+      conversationId,
+      upload.clientRequestId,
+    );
+    let delivery = await this.prisma.lineDelivery.findUnique({
+      where: { key },
+    });
+    if (!delivery) {
+      const image = await this.images.store(upload.bytes, { preview: true });
+      delivery = await this.prisma.lineDelivery
+        .upsert({
+          where: { key },
+          update: {},
+          create: {
+            ...conversation,
+            key,
+            adminMemberId: sentByAdminId,
+            text: '',
+            mediaUrl: image.original,
+            previewUrl: image.preview,
+            method: 'PUSH',
+          },
+        })
+        .catch(async (error: unknown) => {
+          await this.images.remove([image.original, image.preview]);
+          throw error;
+        });
+      // A concurrent repeat stored its own copy first.
+      if (delivery.mediaUrl !== image.original)
+        await this.images.remove([image.original, image.preview]);
+    }
+    if (!delivery.mediaUrl)
+      throw new BadRequestException(
+        'clientRequestId was already used for a text message',
+      );
+    return this.deliverAdmin(delivery);
+  }
+
+  private async adminConversation(conversationId: string) {
+    const conversation = await this.prisma.lineConversation.findUnique({
+      where: { id: conversationId },
+      select: {
+        lineMemberId: true,
+        lineMember: { select: { lineUserId: true } },
+      },
+    });
+    if (!conversation) {
+      throw new NotFoundException('LINE conversation not found');
+    }
+    return {
+      conversationId,
+      lineMemberId: conversation.lineMemberId,
+      lineUserId: conversation.lineMember.lineUserId,
+    };
+  }
+
+  private adminDeliveryKey(
+    adminId: string | undefined,
+    conversationId: string,
+    clientRequestId: string | undefined,
+  ) {
+    return `admin:${adminId}:${conversationId}:${clientRequestId ?? randomUUID()}`;
+  }
+
+  /** Sends now; the history row once LINE accepted it, else the delivery status. */
+  private async deliverAdmin(delivery: LineDelivery) {
     await this.deliveryService.deliver(delivery.id);
     const message = await this.prisma.lineChatHistory.findUnique({
       where: { deliveryId: delivery.id },
     });
-    if (message) return (await this.withAdminUsernames([message]))[0];
+    if (message)
+      return (
+        await this.withMediaUrls(await this.withAdminUsernames([message]))
+      )[0];
     const current = await this.prisma.lineDelivery.findUniqueOrThrow({
       where: { id: delivery.id },
     });
     return {
       id: current.id,
       deliveryId: current.id,
-      text: current.text,
+      // Same values as LineChatHistory.messageType.
+      messageType: current.mediaUrl ? 'IMAGE' : 'TEXT',
+      text: current.mediaUrl ? null : current.text,
+      mediaUrl: current.mediaUrl,
       sentStatus: current.status.toLowerCase(),
     };
   }

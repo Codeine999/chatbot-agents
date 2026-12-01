@@ -117,6 +117,7 @@ export class LineDeliveryService implements OnModuleInit, OnModuleDestroy {
       }
       if (
         method === 'REPLY' &&
+        !row.mediaUrl &&
         row.replyToken &&
         row.replyUntil &&
         row.replyUntil > now
@@ -158,7 +159,17 @@ export class LineDeliveryService implements OnModuleInit, OnModuleDestroy {
         });
         return;
       }
-      await this.adminLine.pushText(row.lineUserId, row.text, row.retryKey);
+      if (row.mediaUrl)
+        await this.adminLine.pushImage(
+          row.lineUserId,
+          {
+            originalContentUrl: row.mediaUrl,
+            previewImageUrl: row.previewUrl ?? row.mediaUrl,
+          },
+          row.retryKey,
+        );
+      else
+        await this.adminLine.pushText(row.lineUserId, row.text, row.retryKey);
       await this.accept(row, owner);
     } catch (error) {
       const retryable =
@@ -239,6 +250,9 @@ export class LineDeliveryService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async finalize(row: LineDelivery) {
+    const isImage = Boolean(row.mediaUrl);
+    // Same preview as a customer's photo (line-message.mapper).
+    const preview = isImage ? '[image]' : row.text;
     // Unique deliveryId makes repairing history safe after a crash.
     await this.prisma.$transaction(async (tx) => {
       await tx.lineChatHistory.upsert({
@@ -250,8 +264,9 @@ export class LineDeliveryService implements OnModuleInit, OnModuleDestroy {
           lineMemberId: row.lineMemberId,
           sender: this.senderOf(row),
           sentByAdminId: row.adminMemberId,
-          messageType: 'TEXT',
-          text: row.text,
+          messageType: isImage ? 'IMAGE' : 'TEXT',
+          text: isImage ? null : row.text,
+          mediaUrl: row.mediaUrl,
           sentStatus: 'sent',
           createdAt: row.acceptedAt ?? new Date(),
         },
@@ -263,8 +278,8 @@ export class LineDeliveryService implements OnModuleInit, OnModuleDestroy {
           lastMessageAt: { lte: row.acceptedAt ?? new Date() },
         },
         data: {
-          lastMessage: row.text,
-          lastMessageType: 'TEXT',
+          lastMessage: preview,
+          lastMessageType: isImage ? 'IMAGE' : 'TEXT',
           lastMessageAt: row.acceptedAt ?? new Date(),
         },
       });

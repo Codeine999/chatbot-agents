@@ -17,6 +17,7 @@ import {
 import { ListInboxConversationsQueryDto } from '../../../../shared/inbox/inbox-page';
 import { AdminGuard } from '../../../../shared/guards/admin-guard.decorator';
 import type { AdminRequest } from '../../../admin/admin-jwt-auth.guard';
+import { AdminImageUploadService } from '../../media/admin-image-upload.service';
 import { ChannelInboxService } from './channel-inbox.service';
 import {
   ListChannelMessagesQueryDto,
@@ -35,7 +36,10 @@ import {
   'api/admin/channels/:channel/conversations',
 ])
 export class ChannelInboxController {
-  constructor(private readonly inbox: ChannelInboxService) {}
+  constructor(
+    private readonly inbox: ChannelInboxService,
+    private readonly images: AdminImageUploadService,
+  ) {}
 
   @Get()
   list(
@@ -101,6 +105,26 @@ export class ChannelInboxController {
       this.channel(channel),
       conversationId,
       body,
+    );
+  }
+
+  /**
+   * Multipart: `image` (JPEG/PNG/WebP/GIF, ≤5MB) and optional
+   * `clientRequestId`. Facebook only; App cannot show photos to customers.
+   */
+  @Post(':conversationId/images')
+  async sendImage(
+    @Req() request: AdminRequest,
+    @Param('channel') channel: string | undefined,
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+  ) {
+    const kind = this.channel(channel);
+    const admin = this.admin(request);
+    return this.inbox.sendAdminImage(
+      admin,
+      kind,
+      conversationId,
+      await this.images.parse(request),
     );
   }
 

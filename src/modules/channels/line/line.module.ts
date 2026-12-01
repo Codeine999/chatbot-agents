@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AdminImageUploadModule } from '../media/admin-image-upload.module';
 import { ChatbotModule } from '../../chatbot/chatbot.module';
 import { MessagingModule } from '../../conversation/message/messaging.module';
 import { LineChannelAdapter } from './line-channel.adapter';
@@ -37,6 +38,7 @@ import { LineChatImportQueueModule } from './chat-import/line-chat-import-queue.
     ChatEventsQueueModule,
     NotificationModule,
     StorageModule,
+    AdminImageUploadModule,
     LineChatImportQueueModule,
   ],
   controllers: [

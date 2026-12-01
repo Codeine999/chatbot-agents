@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import type { AdminRequest } from '../../../admin/admin-jwt-auth.guard';
+import { AdminImageUploadService } from '../../media/admin-image-upload.service';
 import { AdminGuard } from '../../../../shared/guards/admin-guard.decorator';
 import {
   GetLineMessagesQueryDto,
@@ -19,7 +20,10 @@ import { ListInboxConversationsQueryDto } from '../../../../shared/inbox/inbox-p
 
 @Controller('api/line')
 export class LineController {
-  constructor(private readonly lineWebhookService: LineWebhookService) {}
+  constructor(
+    private readonly lineWebhookService: LineWebhookService,
+    private readonly images: AdminImageUploadService,
+  ) {}
 
   @Get('conversations')
   @AdminGuard()
@@ -93,6 +97,20 @@ export class LineController {
     );
   }
 
+  /** Multipart: `image` (JPEG/PNG/WebP/GIF, ≤5MB) and optional `clientRequestId`. */
+  @Post('conversations/:conversationId/images')
+  @AdminGuard()
+  async sendAdminImage(
+    @Req() request: AdminRequest,
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+  ) {
+    return this.lineWebhookService.sendAdminImage(
+      conversationId,
+      await this.images.parse(request),
+      request.admin?.id,
+    );
+  }
+
   @Post('conversations/:conversationId/messages')
   @AdminGuard()
   sendAdminMessage(
@@ -111,7 +129,10 @@ export class LineController {
 @AdminGuard()
 @Controller('api/conversations')
 export class LineConversationController {
-  constructor(private readonly lineWebhookService: LineWebhookService) {}
+  constructor(
+    private readonly lineWebhookService: LineWebhookService,
+    private readonly images: AdminImageUploadService,
+  ) {}
 
   @Get()
   listConversations(@Query() query: ListInboxConversationsQueryDto) {
@@ -145,6 +166,19 @@ export class LineConversationController {
     return this.lineWebhookService.getConversationMessages(
       conversationId,
       query,
+    );
+  }
+
+  /** Multipart: `image` (JPEG/PNG/WebP/GIF, ≤5MB) and optional `clientRequestId`. */
+  @Post(':conversationId/images')
+  async sendAdminImage(
+    @Req() request: AdminRequest,
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+  ) {
+    return this.lineWebhookService.sendAdminImage(
+      conversationId,
+      await this.images.parse(request),
+      request.admin?.id,
     );
   }
 

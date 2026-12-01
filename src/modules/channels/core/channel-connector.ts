@@ -60,7 +60,7 @@ export type WebhookRequest = Readonly<{
 
 /**
  * Everything a platform needs: verify the webhook, turn its payload into
- * InboundMessages, and send text back. Storage, ordering, idempotency,
+ * InboundMessages, and send text (and optionally photos) back. Storage, ordering, idempotency,
  * retries, abuse limits, handoff and the chatbot itself live in the gateway.
  */
 export interface ChannelConnector {
@@ -92,6 +92,12 @@ export interface ChannelConnector {
    */
   resolveCompany(accountId: string): Promise<string | null>;
   send(target: OutboundTarget, text: string): Promise<SendResult>;
+  /**
+   * Sends a photo the platform downloads from `url` (public https). A
+   * connector without it cannot carry admin photos; they are refused before
+   * anything is stored.
+   */
+  sendImage?(target: OutboundTarget, url: string): Promise<SendResult>;
   /**
    * The bytes of one of `InboundMessage.images`. Throws when they cannot be
    * fetched or are not an acceptable image. Required of a connector that sets

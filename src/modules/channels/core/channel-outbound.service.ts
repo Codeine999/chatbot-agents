@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { FileStorageService } from '../../../infra/storage/file-storage.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type { ChannelConnector, SendResult } from './channel-connector';
 import { ChannelConnectorRegistry } from './channel-connector.registry';
@@ -42,6 +43,7 @@ export class ChannelOutboundService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly connectors: ChannelConnectorRegistry,
+    private readonly storage: FileStorageService,
   ) {}
 
   /** `retryFailed`: an admin pressing send again may retry a FAILED message. */
@@ -79,6 +81,7 @@ export class ChannelOutboundService {
       where: { id: messageId },
       select: {
         text: true,
+        mediaUrl: true,
         conversation: { select: { channel: true } },
         contact: {
           select: { externalUserId: true, metadata: true, lastActiveAt: true },
@@ -96,6 +99,7 @@ export class ChannelOutboundService {
     connector: ChannelConnector,
     message: {
       text: string | null;
+      mediaUrl: string | null;
       contact: {
         externalUserId: string | null;
         metadata: unknown;
@@ -107,7 +111,8 @@ export class ChannelOutboundService {
     const accountId = (metadata as { accountId?: unknown } | null)?.accountId;
     if (!externalUserId || typeof accountId !== 'string')
       return failure('NO_RECIPIENT');
-    if (!message.text?.trim()) return failure('EMPTY');
+    const text = message.text?.trim() ? message.text : null;
+    if (!message.mediaUrl && !text) return failure('EMPTY');
 
     const window = connector.limits.replyWindowSec;
     if (
@@ -116,11 +121,15 @@ export class ChannelOutboundService {
     )
       return failure('OUTSIDE_REPLY_WINDOW');
 
+    if (message.mediaUrl)
+      return this.sendImage(connector, message.mediaUrl, {
+        accountId,
+        externalUserId,
+      });
+
+    if (!text) return failure('EMPTY');
     let last: SendResult = failure('EMPTY');
-    for (const part of splitText(
-      message.text,
-      connector.limits.maxTextLength,
-    )) {
+    for (const part of splitText(text, connector.limits.maxTextLength)) {
       try {
         last = await connector.send({ accountId, externalUserId }, part);
       } catch (error) {
@@ -133,6 +142,31 @@ export class ChannelOutboundService {
       if (!last.ok) break;
     }
     return last;
+  }
+
+  /** A stored admin photo; its URL is resolved on every attempt. */
+  private async sendImage(
+    connector: ChannelConnector,
+    reference: string,
+    target: { accountId: string; externalUserId: string },
+  ): Promise<SendResult> {
+    if (!connector.sendImage) return failure('IMAGE_NOT_SUPPORTED');
+    let url: string | null;
+    try {
+      url = await this.storage.url(reference);
+    } catch {
+      return failure('IMAGE_URL', true);
+    }
+    if (!url?.startsWith('https://')) return failure('IMAGE_URL');
+    try {
+      return await connector.sendImage(target, url);
+    } catch (error) {
+      // Connectors should not throw; treat it as a network fault.
+      this.logger.warn(
+        `${connector.kind} image send threw: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return failure('SEND_ERROR', true);
+    }
   }
 
   private async finish(

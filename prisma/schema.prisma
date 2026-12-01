@@ -453,7 +453,11 @@ model LineDelivery {
   conversationId String    @db.Uuid
   lineMemberId   String    @db.Uuid
   adminMemberId  String?   @db.Uuid
+  /// Empty for a photo (`mediaUrl` set).
   text           String
+  /// Admin photo: public https URLs of the image and of LINE's chat thumbnail.
+  mediaUrl       String?
+  previewUrl     String?
   replyToken     String?
   replyUntil     DateTime?
   context        Json?

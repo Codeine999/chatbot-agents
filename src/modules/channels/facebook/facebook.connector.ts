@@ -164,6 +164,20 @@ export class FacebookConnector implements ChannelConnector, OnModuleInit {
   }
 
   async send(target: OutboundTarget, text: string): Promise<SendResult> {
+    return this.post(target, { text });
+  }
+
+  /** Facebook downloads the photo from `url` when it accepts the message. */
+  async sendImage(target: OutboundTarget, url: string): Promise<SendResult> {
+    return this.post(target, {
+      attachment: { type: 'image', payload: { url, is_reusable: false } },
+    });
+  }
+
+  private async post(
+    target: OutboundTarget,
+    message: Record<string, unknown>,
+  ): Promise<SendResult> {
     const credentials = await this.credentials.forPageId(target.accountId);
     if (!credentials)
       return { ok: false, retryable: false, code: 'FB_NOT_CONFIGURED' };
@@ -183,7 +197,7 @@ export class FacebookConnector implements ChannelConnector, OnModuleInit {
         body: JSON.stringify({
           recipient: { id: target.externalUserId },
           messaging_type: 'RESPONSE',
-          message: { text },
+          message,
         }),
         signal: AbortSignal.timeout(settings.sendTimeoutMs),
       });

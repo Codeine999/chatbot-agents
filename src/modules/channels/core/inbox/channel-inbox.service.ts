@@ -36,6 +36,10 @@ import {
   ChannelOutboundService,
 } from '../channel-outbound.service';
 import { sanitizeText } from '../channel-text';
+import {
+  AdminImageUploadService,
+  type AdminImageUpload,
+} from '../../media/admin-image-upload.service';
 import type {
   ListChannelMessagesQueryDto,
   SendChannelAdminMessageDto,
@@ -68,6 +72,7 @@ export class ChannelInboxService {
     private readonly connectors: ChannelConnectorRegistry,
     private readonly outbound: ChannelOutboundService,
     private readonly storage: FileStorageService,
+    private readonly images: AdminImageUploadService,
     @Optional() private readonly turnMeta?: TurnMetaStore,
   ) {}
 
@@ -310,11 +315,10 @@ export class ChannelInboxService {
     );
     const pushed = Boolean(this.connectors.find(channel));
 
-    // Scoped per admin so two admins cannot collide on one clientRequestId.
-    const clientMessageId = `admin:${createHash('sha256')
-      .update(`${admin.id}|${body.clientRequestId ?? randomUUID()}`)
-      .digest('hex')
-      .slice(0, 40)}`;
+    const clientMessageId = this.adminClientMessageId(
+      admin.id,
+      body.clientRequestId,
+    );
 
     let message = await this.findAdminMessage(conversationId, clientMessageId);
     if (!message) {
@@ -352,7 +356,92 @@ export class ChannelInboxService {
       throw new BadRequestException(
         'clientRequestId was already used for different text',
       );
+    return this.deliverAdminMessage(channel, conversation, message, pushed);
+  }
 
+  /**
+   * An admin photo, sent like an admin text (same retries, mute and
+   * waiting_admin handling). Only channels whose connector can send photos
+   * take one: the App chat has no way to show it to the customer. Repeating a
+   * clientRequestId resends the stored photo instead of uploading another.
+   */
+  async sendAdminImage(
+    admin: AuthenticatedAdmin,
+    channel: StoredChannelKind,
+    conversationId: string,
+    upload: AdminImageUpload,
+  ) {
+    if (!this.connectors.find(channel)?.sendImage)
+      throw new BadRequestException(
+        `Sending images is not supported on ${channel}`,
+      );
+    const conversation = await this.requireConversation(
+      admin,
+      channel,
+      conversationId,
+    );
+    const clientMessageId = this.adminClientMessageId(
+      admin.id,
+      upload.clientRequestId,
+    );
+
+    let message = await this.findAdminMessage(conversationId, clientMessageId);
+    if (!message) {
+      const image = await this.images.store(upload.bytes, { preview: false });
+      try {
+        message = await this.prisma.$transaction(async (tx) => {
+          const created = await tx.channelMessage.create({
+            data: {
+              companyId: conversation.companyId,
+              conversationId,
+              contactId: conversation.contactId,
+              sender: 'ADMIN',
+              messageType: 'IMAGE',
+              mediaUrl: image.original,
+              status: 'PENDING',
+              clientMessageId,
+              sentByAdminId: admin.id,
+              metadata: ADMIN_REPLY_METADATA,
+            },
+          });
+          await tx.channelConversation.update({
+            where: { id: conversationId },
+            // Same preview as a customer's photo on LINE.
+            data: { lastMessage: '[image]', lastMessageAt: created.createdAt },
+          });
+          return created;
+        });
+      } catch (error) {
+        await this.images.remove([image.original]);
+        if (!isUniqueViolation(error)) throw error;
+        message = await this.findAdminMessage(conversationId, clientMessageId);
+      }
+    }
+    if (!message) throw new NotFoundException('Message not found');
+    if (message.messageType !== 'IMAGE')
+      throw new BadRequestException(
+        'clientRequestId was already used for a text message',
+      );
+    return this.deliverAdminMessage(channel, conversation, message, true);
+  }
+
+  private adminClientMessageId(adminId: string, clientRequestId?: string) {
+    // Scoped per admin so two admins cannot collide on one clientRequestId.
+    return `admin:${createHash('sha256')
+      .update(`${adminId}|${clientRequestId ?? randomUUID()}`)
+      .digest('hex')
+      .slice(0, 40)}`;
+  }
+
+  /** Pushes a stored admin message, then hands the room to the admin. */
+  private async deliverAdminMessage(
+    channel: StoredChannelKind,
+    conversation: { id: string; contactId: string },
+    stored: ChannelMessage,
+    pushed: boolean,
+  ) {
+    const conversationId = conversation.id;
+    let message = stored;
     if (pushed && message.status !== 'SENT') {
       const state = await this.push(message.id);
       message = await this.prisma.channelMessage.findUniqueOrThrow({
@@ -363,7 +452,7 @@ export class ChannelInboxService {
           `Message was not delivered (${message.lastError ?? 'FAILED'})`,
         );
       // BUSY: another request is sending it; report it as pending.
-      if (state !== 'SENT') return this.historyItem(message);
+      if (state !== 'SENT') return this.adminReply(message);
     }
 
     // waiting_admin is the request queue; a delivered reply answers it.
@@ -384,7 +473,11 @@ export class ChannelInboxService {
     }
     // The platform accepted the reply, so this admin is now the one talking.
     await this.turnMeta?.markAdmin(conversationId);
-    return this.historyItem(message);
+    return this.adminReply(message);
+  }
+
+  private async adminReply(message: ChannelMessage) {
+    return (await this.withMediaUrls([this.historyItem(message)]))[0];
   }
 
   /** Stops the bot answering this customer until resume; admins can still reply. */
