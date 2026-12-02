@@ -20,9 +20,13 @@ import type { AuthenticatedAdmin } from '../../../../shared/guards/admin-auth.ty
 import {
   afterRoom,
   INBOX_ROOM_ORDER,
+  inboxRoomOrder,
   isPagedInboxQuery,
   messageKeyset,
   pageInboxRooms,
+  roomStatusWhere,
+  toInboxRoomCounts,
+  type InboxRoomFilter,
   type ListInboxConversationsQuery,
 } from '../../../../shared/inbox/inbox-page';
 import { LoadContextService } from '../../../chatbot/context/load-context.service';
@@ -50,6 +54,19 @@ export const CHANNEL_PAUSE_BOT_SEC = 7 * 86_400;
 
 /** Newest rooms only; older App rooms are purged after the retention window anyway. */
 const LIST_LIMIT = 200;
+
+/** Newest message only: its type is what the room list previews. */
+const ROOM_INCLUDE = {
+  contact: { select: { id: true, displayName: true, metadata: true } },
+  messages: {
+    select: { messageType: true },
+    orderBy: [
+      { createdAt: 'desc' },
+      { id: 'desc' },
+    ] as Prisma.ChannelMessageOrderByWithRelationInput[],
+    take: 1,
+  },
+} as const;
 
 const isUniqueViolation = (error: unknown) =>
   error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -87,76 +104,91 @@ export class ChannelInboxService {
     query: ListInboxConversationsQuery = {},
   ) {
     const { companyId } = await this.scopes.forAdmin(admin);
-    const scope = this.roomScope(companyId, channel);
-    // Newest message only: its type is what the room list previews.
-    const include = {
-      contact: { select: { id: true, displayName: true, metadata: true } },
-      messages: {
-        select: { messageType: true },
-        orderBy: [
-          { createdAt: 'desc' },
-          { id: 'desc' },
-        ] as Prisma.ChannelMessageOrderByWithRelationInput[],
-        take: 1,
-      },
-    } as const;
 
     if (isPagedInboxQuery(query)) {
       const page = await pageInboxRooms(query, (waiting, after, take) =>
-        this.prisma.channelConversation.findMany({
-          where: {
-            AND: [
-              scope,
-              { status: waiting ? 'waiting_admin' : { not: 'waiting_admin' } },
-              query.unread ? { unreadCount: { gt: 0 } } : {},
-              query.q
-                ? {
-                    contact: {
-                      displayName: { contains: query.q, mode: 'insensitive' },
-                    },
-                  }
-                : {},
-              afterRoom(after),
-            ],
-          },
-          orderBy: INBOX_ROOM_ORDER,
-          take,
-          include,
-        }),
+        this.findInboxRooms(companyId, channel, query, waiting, after, take),
       );
-      return { ...page, items: await this.roomItems(channel, page.items) };
+      return { ...page, items: await this.toInboxItems(channel, page.items) };
     }
 
     const rows = await this.prisma.channelConversation.findMany({
-      where: scope,
+      where: this.roomScope(companyId, channel),
       orderBy: INBOX_ROOM_ORDER,
       take: LIST_LIMIT,
-      include,
+      include: ROOM_INCLUDE,
     });
-    const view = await this.roomItems(channel, rows);
+    const view = await this.toInboxItems(channel, rows);
     return [
       ...view.filter((row) => row.status === 'waiting_admin'),
       ...view.filter((row) => row.status !== 'waiting_admin'),
     ];
   }
 
-  /** Totals for the inbox tabs; independent of the loaded page. */
-  async countConversations(
-    admin: AuthenticatedAdmin,
+  /**
+   * One group (waiting or not) of the company's rooms past the keyset, in
+   * inbox order. The search matches the contact's name or the last message.
+   */
+  findInboxRooms(
+    companyId: string,
     channel: StoredChannelKind,
+    filter: InboxRoomFilter,
+    waiting: boolean,
+    after: { lastMessageAt: Date; id: string } | undefined,
+    take: number,
   ) {
-    const { companyId } = await this.scopes.forAdmin(admin);
+    return this.prisma.channelConversation.findMany({
+      where: {
+        AND: [
+          this.roomScope(companyId, channel),
+          roomStatusWhere(waiting),
+          filter.unread ? { unreadCount: { gt: 0 } } : {},
+          filter.q
+            ? {
+                OR: [
+                  {
+                    contact: {
+                      displayName: { contains: filter.q, mode: 'insensitive' },
+                    },
+                  },
+                  { lastMessage: { contains: filter.q, mode: 'insensitive' } },
+                ],
+              }
+            : {},
+          afterRoom(after, filter.order),
+        ],
+      },
+      orderBy: inboxRoomOrder(filter.order),
+      take,
+      include: ROOM_INCLUDE,
+    });
+  }
+
+  findInboxRoom(
+    companyId: string,
+    channel: StoredChannelKind,
+    conversationId: string,
+  ) {
+    return this.prisma.channelConversation.findFirst({
+      where: { ...this.roomScope(companyId, channel), id: conversationId },
+      include: ROOM_INCLUDE,
+    });
+  }
+
+  /** Totals for the inbox tabs; independent of the loaded page. */
+  async countInboxRooms(companyId: string, channel: StoredChannelKind) {
     const scope = this.roomScope(companyId, channel);
-    const [all, unread, waitingAdmin] = await Promise.all([
-      this.prisma.channelConversation.count({ where: scope }),
+    const [byStatus, unread] = await Promise.all([
+      this.prisma.channelConversation.groupBy({
+        by: ['status'],
+        where: scope,
+        _count: { _all: true },
+      }),
       this.prisma.channelConversation.count({
         where: { ...scope, unreadCount: { gt: 0 } },
       }),
-      this.prisma.channelConversation.count({
-        where: { ...scope, status: 'waiting_admin' },
-      }),
     ]);
-    return { all, unread, waitingAdmin };
+    return toInboxRoomCounts(byStatus, unread);
   }
 
   /** Clears the unread badge once an admin has the room open. */
@@ -196,7 +228,7 @@ export class ChannelInboxService {
    * the list carries it (like the LINE inbox) to keep every admin's view in
    * sync and to survive a reload.
    */
-  private roomItems(
+  toInboxItems(
     channel: StoredChannelKind,
     rows: Parameters<ChannelInboxService['roomItem']>[0][],
   ) {

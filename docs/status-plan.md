@@ -33,8 +33,8 @@
 | `channelConversations` (`prisma/models/channel/channel.prisma`) | `status` (`open \| waiting_admin`), `unreadCount`, `activeTurnId` (room lock); 1 ห้องต่อ 1 contact (unique) |
 | เปลี่ยนเป็น `waiting_admin` | `UserSessionService.requestAdmin` → `LineHandoffHandler` / `ChannelHandoffHandler` (`where status != waiting_admin`, แจ้งเตือนเฉพาะตอนเปลี่ยนจริง) |
 | กลับเป็น `open` | แอดมินส่งข้อความ (`sendAdminMessage`), `holdBotForAdmin`, `resumeBot` (`line-webhook.service.ts`, `channel-inbox.service.ts`) |
-| รายการห้อง | `pageInboxRooms` (`src/shared/inbox/inbox-page.ts`): กลุ่ม waiting ขึ้นก่อน แล้วเรียง `lastMessageAt`; filter `status: waiting_admin \| open`, `unread`, `q` |
-| ตัวนับแท็บ | `countConversations` → `{ all, unread, waitingAdmin }` |
+| รายการห้อง | `pageInboxRooms` (`src/shared/inbox/inbox-page.ts`): กลุ่ม waiting ขึ้นก่อน แล้วเรียง `lastMessageAt` (`order=newest\|oldest`); filter `status: waiting_admin \| open`, `unread`, `q`. หน้าแชท dashboard ใช้ `GET /api/admin/inbox/conversations?channel=all\|line\|facebook` (`src/modules/channels/inbox/`) ที่รวม LINE + Facebook เป็นรายการเดียวด้วย cursor เดียว |
+| ตัวนับแท็บ | `GET /api/admin/inbox/conversations/counts` → `{ allChannels, lineChannels, facebookChannels }` แต่ละตัว `{ all, unread, status: { waitingAdmin, open } }` |
 | สถานะบอท (mute) | Redis `chat:control:{userId}` = ADMIN / PAUSE (ไม่ได้เก็บใน DB, หมดอายุเอง) |
 | Dashboard | `AppRoomList.tsx`, `LineChat.tsx`, `CustomerPanel.tsx`, `BotModeSelect.tsx` เช็ก `status === "waiting_admin"` ตรง ๆ |
 | สิ่งที่ใช้ตัดสินเรื่องการขายได้ | `commerceTurns` (product RAG: plan/retrieval เป็น FOUND หรือไม่), `decisionLogs` (`intent`, `action`, `handoffRequested`), preset `transport` + `products/slots/slot-availability.ts` (ที่นั่ง/`reserved`) **แต่ยังไม่มีระบบ order / การจองจริง** |

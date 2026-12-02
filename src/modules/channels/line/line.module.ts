@@ -66,6 +66,6 @@ import { ChannelFollowersService } from './admin/channel-followers.service';
     LineHandoffHandler,
     LineImageArchiveService,
   ],
-  exports: [LineAdminService, LineEventsProcessor],
+  exports: [LineAdminService, LineEventsProcessor, LineWebhookService],
 })
 export class LineModule {}

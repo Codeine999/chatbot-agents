@@ -19,6 +19,7 @@ import { AppMessageModule } from './modules/channels/app/app-message.module';
 import { DecisionLogModule } from './modules/decision-log/decision-log.module';
 import { UnansweredQuestionModule } from './modules/decision-log/review/unanswered-question.module';
 import { ChannelGatewayModule } from './modules/channels/core/channel-gateway.module';
+import { InboxModule } from './modules/channels/inbox/inbox.module';
 import { ChatEventsWorkerModule } from './modules/channels/chat-events-worker.module';
 import { FacebookModule } from './modules/channels/facebook/facebook.module';
 import { LineChatImportModule } from './modules/channels/line/chat-import/line-chat-import.module';
@@ -67,6 +68,8 @@ import { LineChatImportModule } from './modules/channels/line/chat-import/line-c
     ChannelGatewayModule,
     ChatEventsWorkerModule,
     FacebookModule,
+    // Dashboard chat page: one room list over LINE + Facebook.
+    InboxModule,
   ],
   controllers: [AppController],
   providers: [AppService],

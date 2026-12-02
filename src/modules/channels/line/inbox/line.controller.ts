@@ -31,12 +31,6 @@ export class LineController {
     return this.lineWebhookService.listConversations(query);
   }
 
-  @Get('conversations/counts')
-  @AdminGuard()
-  countConversations() {
-    return this.lineWebhookService.countConversations();
-  }
-
   @Post('conversations/:conversationId/read')
   @AdminGuard()
   markConversationRead(
@@ -137,11 +131,6 @@ export class LineConversationController {
   @Get()
   listConversations(@Query() query: ListInboxConversationsQueryDto) {
     return this.lineWebhookService.listConversations(query);
-  }
-
-  @Get('counts')
-  countConversations() {
-    return this.lineWebhookService.countConversations();
   }
 
   @Post(':conversationId/read')

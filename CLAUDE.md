@@ -189,6 +189,7 @@ Redis: `chat:session:{userId}` (TTL 30m sliding) · `chat:control:{userId}` (mut
 | Rate limit / ban / spam | `usage/rate-limit/*`, `line-events.processor.ts` (LINE), `channels/app/app-abuse.service.ts` (App) |
 | Handoff / mute | `session/user-session.service.ts`, `channels/core/channel-handoff.handler.ts` |
 | What did this turn decide | `decisionLogs` (`trace`, `answerMode`, `fallbackReason` columns) + `commerceTurns` for products |
+| Dashboard chat room list / tab counts | `channels/inbox/inbox.service.ts` (`GET /api/admin/inbox/conversations[/counts|/:id]`: LINE + Facebook merged with one keyset cursor, filters run in SQL), `shared/inbox/inbox-page.ts` |
 | App channel | `channels/app/app-message.service.ts`, `channels/core/channel-store.adapter.ts`, `channels/core/inbox/channel-inbox.service.ts` |
 | Registration | `registration/registration-flow.service.ts` |
 | LINE OA chat history import (backup zip → IMPORT rows) | `channels/line/chat-import/` (writer is the only code writing IMPORT rows), plan `docs/line-chat-import-plan.md` |

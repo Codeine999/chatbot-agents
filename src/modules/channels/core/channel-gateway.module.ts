@@ -51,6 +51,7 @@ import { ChannelInboxService } from './inbox/channel-inbox.service';
     ChannelConnectorRegistry,
     ChannelStoreAdapter,
     ChannelEventsProcessor,
+    ChannelInboxService,
   ],
 })
 export class ChannelGatewayModule {}

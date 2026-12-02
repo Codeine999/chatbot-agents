@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
 
-const blankToUndefined = (value: unknown) =>
+export const blankToUndefined = (value: unknown) =>
   value === null || value === '' ? undefined : value;
 
 export const INBOX_DEFAULT_PAGE_SIZE = 30;
@@ -12,32 +12,39 @@ export const INBOX_DEFAULT_PAGE_SIZE = 30;
  * switches the endpoint to the paged `{ items, nextCursor }` response; with
  * none, it keeps returning the legacy array until the dashboard migrates.
  */
+export const inboxConversationsQueryObject = z.object({
+  limit: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(1).max(100).optional(),
+  ),
+  cursor: z.preprocess(blankToUndefined, z.string().max(300).optional()),
+  status: z.preprocess(
+    blankToUndefined,
+    z.enum(['waiting_admin', 'open']).optional(),
+  ),
+  unread: z.preprocess(
+    (value) =>
+      value === 'true'
+        ? true
+        : value === 'false'
+          ? false
+          : blankToUndefined(value),
+    z.boolean().optional(),
+  ),
+  q: z.preprocess(
+    blankToUndefined,
+    z.string().trim().min(1).max(100).optional(),
+  ),
+  /** Order inside each group; waiting rooms stay first either way. */
+  order: z.preprocess(
+    blankToUndefined,
+    z.enum(['newest', 'oldest']).optional(),
+  ),
+});
+
 export const listInboxConversationsQuerySchema = z.preprocess(
   (value) => value ?? {},
-  z.object({
-    limit: z.preprocess(
-      blankToUndefined,
-      z.coerce.number().int().min(1).max(100).optional(),
-    ),
-    cursor: z.preprocess(blankToUndefined, z.string().max(300).optional()),
-    status: z.preprocess(
-      blankToUndefined,
-      z.enum(['waiting_admin', 'open']).optional(),
-    ),
-    unread: z.preprocess(
-      (value) =>
-        value === 'true'
-          ? true
-          : value === 'false'
-            ? false
-            : blankToUndefined(value),
-      z.boolean().optional(),
-    ),
-    q: z.preprocess(
-      blankToUndefined,
-      z.string().trim().min(1).max(100).optional(),
-    ),
-  }),
+  inboxConversationsQueryObject,
 );
 
 export class ListInboxConversationsQueryDto extends createZodDto(
@@ -50,6 +57,60 @@ export type ListInboxConversationsQuery = z.infer<
 
 export const isPagedInboxQuery = (query: ListInboxConversationsQuery) =>
   Object.values(query).some((value) => value !== undefined);
+
+/** What narrows a room list, apart from the page position. */
+export type InboxRoomFilter = Pick<
+  ListInboxConversationsQuery,
+  'unread' | 'q' | 'order'
+>;
+
+export type InboxRoomOrder = NonNullable<ListInboxConversationsQuery['order']>;
+
+/** Room totals for one channel (or the sum of several). */
+export type InboxRoomCounts = {
+  all: number;
+  unread: number;
+  status: { waitingAdmin: number; open: number };
+};
+
+export const emptyInboxRoomCounts = (): InboxRoomCounts => ({
+  all: 0,
+  unread: 0,
+  status: { waitingAdmin: 0, open: 0 },
+});
+
+export const addInboxRoomCounts = (
+  a: InboxRoomCounts,
+  b: InboxRoomCounts,
+): InboxRoomCounts => ({
+  all: a.all + b.all,
+  unread: a.unread + b.unread,
+  status: {
+    waitingAdmin: a.status.waitingAdmin + b.status.waitingAdmin,
+    open: a.status.open + b.status.open,
+  },
+});
+
+/** Builds the counts from a `groupBy status` result plus the unread total. */
+export function toInboxRoomCounts(
+  byStatus: { status: string; _count: { _all: number } }[],
+  unread: number,
+): InboxRoomCounts {
+  const counts = emptyInboxRoomCounts();
+  counts.unread = unread;
+  for (const row of byStatus) {
+    const n = row._count._all;
+    counts.all += n;
+    if (row.status === 'waiting_admin') counts.status.waitingAdmin += n;
+    else if (row.status === 'open') counts.status.open += n;
+  }
+  return counts;
+}
+
+/** The waiting group or the rest; every list pages these two groups apart. */
+export const roomStatusWhere = (waiting: boolean) => ({
+  status: waiting ? 'waiting_admin' : { not: 'waiting_admin' },
+});
 
 /** Position after the last room returned; `after` absent = start of the group. */
 type InboxCursor = Readonly<{
@@ -94,9 +155,20 @@ export function decodeInboxCursor(raw: string): InboxCursor {
   };
 }
 
-/** Keyset condition for rooms ordered by `lastMessageAt desc, id desc`. */
-export function afterRoom(after?: InboxCursor['after']) {
+/** Keyset condition for rooms in `inboxRoomOrder(order)`. */
+export function afterRoom(
+  after?: InboxCursor['after'],
+  order: InboxRoomOrder = 'newest',
+) {
   if (!after) return {};
+  if (order === 'oldest') {
+    return {
+      OR: [
+        { lastMessageAt: { gt: after.lastMessageAt } },
+        { lastMessageAt: after.lastMessageAt, id: { gt: after.id } },
+      ],
+    };
+  }
   return {
     OR: [
       { lastMessageAt: { lt: after.lastMessageAt } },
@@ -109,6 +181,25 @@ export const INBOX_ROOM_ORDER = [
   { lastMessageAt: 'desc' as const },
   { id: 'desc' as const },
 ];
+
+export const inboxRoomOrder = (order: InboxRoomOrder = 'newest') => {
+  const direction = order === 'newest' ? ('desc' as const) : ('asc' as const);
+  return [{ lastMessageAt: direction }, { id: direction }];
+};
+
+/**
+ * Same order as `inboxRoomOrder` for rows merged from several tables. Ids
+ * are lowercase uuids, so string order matches Postgres uuid order.
+ */
+export function compareInboxRooms(order: InboxRoomOrder = 'newest') {
+  const sign = order === 'newest' ? -1 : 1;
+  return (
+    a: { lastMessageAt: Date; id: string },
+    b: { lastMessageAt: Date; id: string },
+  ) =>
+    sign * (a.lastMessageAt.getTime() - b.lastMessageAt.getTime()) ||
+    sign * (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
 
 /**
  * Pages rooms in inbox order: every room waiting for an admin first, then the

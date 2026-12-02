@@ -54,17 +54,6 @@ export class ChannelInboxController {
     );
   }
 
-  @Get('counts')
-  counts(
-    @Req() request: AdminRequest,
-    @Param('channel') channel: string | undefined,
-  ) {
-    return this.inbox.countConversations(
-      this.admin(request),
-      this.channel(channel),
-    );
-  }
-
   @Post(':conversationId/read')
   markRead(
     @Req() request: AdminRequest,

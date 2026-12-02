@@ -33,9 +33,12 @@ import {
 } from '../media/admin-image-upload.service';
 import {
   afterRoom,
-  INBOX_ROOM_ORDER,
+  inboxRoomOrder,
   messageKeyset,
   pageInboxRooms,
+  roomStatusWhere,
+  toInboxRoomCounts,
+  type InboxRoomFilter,
   type ListInboxConversationsQuery,
 } from '../../../shared/inbox/inbox-page';
 
@@ -75,41 +78,67 @@ export class LineWebhookService {
   async listConversations(query: ListInboxConversationsQuery = {}) {
     const paged = { ...query, limit: query.limit ?? LINE_INBOX_PAGE_SIZE };
     const page = await pageInboxRooms(paged, (waiting, after, take) =>
-      this.prisma.lineConversation.findMany({
-        where: {
-          AND: [
-            { status: waiting ? 'waiting_admin' : { not: 'waiting_admin' } },
-            query.unread ? { unreadCount: { gt: 0 } } : {},
-            query.q
-              ? {
-                  lineMember: {
-                    displayName: { contains: query.q, mode: 'insensitive' },
-                  },
-                }
-              : {},
-            afterRoom(after),
-          ],
-        },
-        orderBy: INBOX_ROOM_ORDER,
-        take,
-        include: { lineMember: true },
-      }),
+      this.findInboxRooms(query, waiting, after, take),
     );
-    return { ...page, items: await this.withBotMode(page.items) };
+    return { ...page, items: await this.toInboxItems(page.items) };
+  }
+
+  /**
+   * One group (waiting or not) of rooms past the keyset, in inbox order. The
+   * search matches the customer's name, LINE user id or the last message.
+   */
+  findInboxRooms(
+    filter: InboxRoomFilter,
+    waiting: boolean,
+    after: { lastMessageAt: Date; id: string } | undefined,
+    take: number,
+  ) {
+    return this.prisma.lineConversation.findMany({
+      where: {
+        AND: [
+          roomStatusWhere(waiting),
+          filter.unread ? { unreadCount: { gt: 0 } } : {},
+          filter.q
+            ? {
+                OR: [
+                  {
+                    lineMember: {
+                      displayName: { contains: filter.q, mode: 'insensitive' },
+                    },
+                  },
+                  { lineMember: { lineUserId: filter.q } },
+                  { lastMessage: { contains: filter.q, mode: 'insensitive' } },
+                ],
+              }
+            : {},
+          afterRoom(after, filter.order),
+        ],
+      },
+      orderBy: inboxRoomOrder(filter.order),
+      take,
+      include: { lineMember: true },
+    });
+  }
+
+  findInboxRoom(conversationId: string) {
+    return this.prisma.lineConversation.findUnique({
+      where: { id: conversationId },
+      include: { lineMember: true },
+    });
   }
 
   /** Totals for the inbox tabs; independent of the loaded page. */
-  async countConversations() {
-    const [all, unread, waitingAdmin] = await Promise.all([
-      this.prisma.lineConversation.count(),
+  async countInboxRooms() {
+    const [byStatus, unread] = await Promise.all([
+      this.prisma.lineConversation.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+      }),
       this.prisma.lineConversation.count({
         where: { unreadCount: { gt: 0 } },
       }),
-      this.prisma.lineConversation.count({
-        where: { status: 'waiting_admin' },
-      }),
     ]);
-    return { all, unread, waitingAdmin };
+    return toInboxRoomCounts(byStatus, unread);
   }
 
   /** Clears the unread badge once an admin has the room open. */
@@ -130,7 +159,7 @@ export class LineWebhookService {
 
   // Mute lives in Redis and is the only source of truth for the bot mode,
   // so the list carries it to keep every admin's view in sync.
-  private withBotMode<T extends { lineMember: { lineUserId: string } }>(
+  toInboxItems<T extends { lineMember: { lineUserId: string } }>(
     conversations: T[],
   ) {
     return Promise.all(
