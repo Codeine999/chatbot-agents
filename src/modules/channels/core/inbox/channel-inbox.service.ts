@@ -604,7 +604,12 @@ export class ChannelInboxService {
     });
     await this.context.clear(conversationId);
     await this.turnMeta?.clear(conversationId);
-    return { status: 'open' };
+    // resume-bot leaves `done` as it is, so report what is stored now.
+    const room = await this.prisma.channelConversation.findUnique({
+      where: { id: conversationId },
+      select: { status: true },
+    });
+    return { status: room?.status ?? ROOM_STATUS.OPEN };
   }
 
   /** A retryable platform failure is reported as 503; the admin retries the same request. */

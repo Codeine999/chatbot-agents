@@ -498,7 +498,16 @@ export class LineWebhookService {
     });
     await this.loadContextService.clear(conversationId);
     await this.turnMeta?.clear(conversationId);
-    return { status: 'open' };
+    return { status: await this.statusOf(conversationId) };
+  }
+
+  /** The room status as stored now (resume-bot leaves `done` as it is). */
+  private async statusOf(conversationId: string) {
+    const room = await this.prisma.lineConversation.findUnique({
+      where: { id: conversationId },
+      select: { status: true },
+    });
+    return room?.status ?? ROOM_STATUS.OPEN;
   }
 
   /**
