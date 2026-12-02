@@ -16,6 +16,7 @@ import type {
   ListMessagesQueryDto,
   SendMessageDto,
 } from './dto/app-message.dto';
+import { ROOM_STATUS } from '../../../shared/inbox/room-status';
 
 const isUniqueViolation = (error: unknown) =>
   error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -114,6 +115,11 @@ export class AppMessageService {
                 lastMessageAt: now,
                 unreadCount: { increment: 1 },
               },
+            }),
+            // A customer writing into a finished chat (done) opens it again.
+            this.prisma.channelConversation.updateMany({
+              where: { id: conversationId, status: ROOM_STATUS.DONE },
+              data: { status: ROOM_STATUS.OPEN },
             }),
             this.prisma.channelContact.update({
               where: { id: guest.contactId },

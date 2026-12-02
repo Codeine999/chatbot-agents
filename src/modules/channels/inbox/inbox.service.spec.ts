@@ -1,9 +1,11 @@
 import {
   afterRoom,
   compareInboxRooms,
+  roomStatusWhere,
   toInboxRoomCounts,
   type InboxRoomOrder,
 } from '../../../shared/inbox/inbox-page';
+import { updateRoomStatusSchema } from '../../../shared/inbox/room-status';
 import { InboxService } from './inbox.service';
 import {
   listAllInboxConversationsQuerySchema,
@@ -112,12 +114,14 @@ describe('InboxService.listConversations', () => {
     room(2, 30, 'waiting_admin'),
     room(3, 50, 'open', 2),
     room(4, 5, 'waiting_admin', 1),
+    room(5, 45, 'done'),
   ];
   const facebook = [
     room(11, 40),
     room(12, 20, 'waiting_admin', 3),
     room(13, 50),
     room(14, 1),
+    room(15, 2, 'done', 1),
   ];
 
   it('pages both channels as one list: waiting first, each group newest first', async () => {
@@ -129,8 +133,10 @@ describe('InboxService.listConversations', () => {
       // same lastMessageAt: higher id first, across tables
       `facebook:${uuid(13)}`,
       `line:${uuid(3)}`,
+      `line:${uuid(5)}`,
       `facebook:${uuid(11)}`,
       `line:${uuid(1)}`,
+      `facebook:${uuid(15)}`,
       `facebook:${uuid(14)}`,
     ]);
   });
@@ -144,8 +150,10 @@ describe('InboxService.listConversations', () => {
       `facebook:${uuid(12)}`,
       `line:${uuid(2)}`,
       `facebook:${uuid(14)}`,
+      `facebook:${uuid(15)}`,
       `line:${uuid(1)}`,
       `facebook:${uuid(11)}`,
+      `line:${uuid(5)}`,
       `line:${uuid(3)}`,
       `facebook:${uuid(13)}`,
     ]);
@@ -164,7 +172,24 @@ describe('InboxService.listConversations', () => {
       `facebook:${uuid(12)}`,
       `line:${uuid(4)}`,
       `line:${uuid(3)}`,
+      `facebook:${uuid(15)}`,
     ]);
+  });
+
+  it('keeps open and done apart', async () => {
+    const { inbox } = service(line, facebook);
+    await expect(readAll(inbox, { limit: 1, status: 'done' })).resolves.toEqual(
+      [`line:${uuid(5)}`, `facebook:${uuid(15)}`],
+    );
+    await expect(readAll(inbox, { limit: 2, status: 'open' })).resolves.toEqual(
+      [
+        `facebook:${uuid(13)}`,
+        `line:${uuid(3)}`,
+        `facebook:${uuid(11)}`,
+        `line:${uuid(1)}`,
+        `facebook:${uuid(14)}`,
+      ],
+    );
   });
 
   it('reads only the chosen channel', async () => {
@@ -178,6 +203,7 @@ describe('InboxService.listConversations', () => {
       `line:${uuid(2)}`,
       `line:${uuid(4)}`,
       `line:${uuid(3)}`,
+      `line:${uuid(5)}`,
       `line:${uuid(1)}`,
     ]);
     expect(channelService.findInboxRooms).not.toHaveBeenCalled();
@@ -202,6 +228,7 @@ describe('InboxService.countConversations', () => {
       [
         { status: 'open', _count: { _all: 5 } },
         { status: 'waiting_admin', _count: { _all: 2 } },
+        { status: 'done', _count: { _all: 3 } },
       ],
       3,
     );
@@ -217,14 +244,36 @@ describe('InboxService.countConversations', () => {
     });
 
     await expect(inbox.countConversations(admin)).resolves.toEqual({
-      allChannels: { all: 11, unread: 4, status: { waitingAdmin: 6, open: 5 } },
-      lineChannels: { all: 7, unread: 3, status: { waitingAdmin: 2, open: 5 } },
+      allChannels: {
+        all: 14,
+        unread: 4,
+        status: { waitingAdmin: 6, open: 5, done: 3 },
+      },
+      lineChannels: {
+        all: 10,
+        unread: 3,
+        status: { waitingAdmin: 2, open: 5, done: 3 },
+      },
       facebookChannels: {
         all: 4,
         unread: 1,
-        status: { waitingAdmin: 4, open: 0 },
+        status: { waitingAdmin: 4, open: 0, done: 0 },
       },
     });
+  });
+});
+
+describe('roomStatusWhere', () => {
+  it('narrows the non-waiting group to the asked status', () => {
+    expect(roomStatusWhere(true)).toEqual({ status: 'waiting_admin' });
+    expect(roomStatusWhere(true, 'waiting_admin')).toEqual({
+      status: 'waiting_admin',
+    });
+    expect(roomStatusWhere(false)).toEqual({
+      status: { not: 'waiting_admin' },
+    });
+    expect(roomStatusWhere(false, 'open')).toEqual({ status: 'open' });
+    expect(roomStatusWhere(false, 'done')).toEqual({ status: 'done' });
   });
 });
 
@@ -254,7 +303,7 @@ describe('listAllInboxConversationsQuerySchema', () => {
     expect(
       parse({
         channel: 'facebook',
-        status: 'waiting_admin',
+        status: 'done',
         unread: 'true',
         q: '  somchai ',
         order: 'oldest',
@@ -264,7 +313,7 @@ describe('listAllInboxConversationsQuerySchema', () => {
       success: true,
       data: {
         channel: 'facebook',
-        status: 'waiting_admin',
+        status: 'done',
         unread: true,
         q: 'somchai',
         order: 'oldest',
@@ -278,7 +327,23 @@ describe('listAllInboxConversationsQuerySchema', () => {
   it('rejects values the list cannot honour', () => {
     expect(parse({ channel: 'tiktok' }).success).toBe(false);
     expect(parse({ order: 'random' }).success).toBe(false);
+    expect(parse({ status: 'closed' }).success).toBe(false);
     expect(parse({ limit: '500' }).success).toBe(false);
     expect(parse({ q: 'x'.repeat(101) }).success).toBe(false);
+  });
+});
+
+describe('updateRoomStatusSchema', () => {
+  it('lets an admin set open or done, not waiting_admin', () => {
+    expect(updateRoomStatusSchema.safeParse({ status: 'done' }).success).toBe(
+      true,
+    );
+    expect(updateRoomStatusSchema.safeParse({ status: 'open' }).success).toBe(
+      true,
+    );
+    expect(
+      updateRoomStatusSchema.safeParse({ status: 'waiting_admin' }).success,
+    ).toBe(false);
+    expect(updateRoomStatusSchema.safeParse({}).success).toBe(false);
   });
 });

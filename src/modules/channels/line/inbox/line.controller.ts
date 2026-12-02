@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -17,6 +18,7 @@ import {
 } from '../dto/line-admin.dto';
 import { LineWebhookService } from '../line-webhook.service';
 import { ListInboxConversationsQueryDto } from '../../../../shared/inbox/inbox-page';
+import { UpdateRoomStatusDto } from '../../../../shared/inbox/room-status';
 
 @Controller('api/line')
 export class LineController {
@@ -69,6 +71,16 @@ export class LineController {
     @Param('conversationId', ParseUUIDPipe) conversationId: string,
   ) {
     return this.lineWebhookService.holdBotForAdmin(conversationId);
+  }
+
+  /** `{ status: 'open' | 'done' }`; done = chat finished, the bot still answers. */
+  @Patch('conversations/:conversationId/status')
+  @AdminGuard()
+  setStatus(
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+    @Body() body: UpdateRoomStatusDto,
+  ) {
+    return this.lineWebhookService.setConversationStatus(conversationId, body);
   }
 
   @Get('conversations/:conversationId/stats')

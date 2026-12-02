@@ -41,6 +41,10 @@ import {
   type InboxRoomFilter,
   type ListInboxConversationsQuery,
 } from '../../../shared/inbox/inbox-page';
+import {
+  ROOM_STATUS,
+  type UpdateRoomStatusDto,
+} from '../../../shared/inbox/room-status';
 
 /** Rooms per page of the LINE inbox when the dashboard sends no `limit`. */
 const LINE_INBOX_PAGE_SIZE = 20;
@@ -96,7 +100,7 @@ export class LineWebhookService {
     return this.prisma.lineConversation.findMany({
       where: {
         AND: [
-          roomStatusWhere(waiting),
+          roomStatusWhere(waiting, filter.status),
           filter.unread ? { unreadCount: { gt: 0 } } : {},
           filter.q
             ? {
@@ -487,8 +491,9 @@ export class LineWebhookService {
       include: { lineMember: true },
     });
     await this.sessions.resume(conversation.lineMember.lineUserId);
-    await this.prisma.lineConversation.update({
-      where: { id: conversationId },
+    // Ends an admin request; a finished chat (done) stays finished.
+    await this.prisma.lineConversation.updateMany({
+      where: { id: conversationId, status: { not: ROOM_STATUS.DONE } },
       data: { status: 'open' },
     });
     await this.loadContextService.clear(conversationId);
@@ -520,6 +525,24 @@ export class LineWebhookService {
       data: { status: 'open' },
     });
     return { status: 'open' as const, ...(await this.botState(lineUserId)) };
+  }
+
+  /**
+   * Admin sets the room status by hand (`open` / `done`). `done` only marks
+   * the chat finished: the bot keeps answering, a customer message makes it
+   * open again and an admin request makes it waiting_admin.
+   */
+  async setConversationStatus(
+    conversationId: string,
+    { status }: UpdateRoomStatusDto,
+  ) {
+    const updated = await this.prisma.lineConversation.updateMany({
+      where: { id: conversationId },
+      data: { status },
+    });
+    if (!updated.count)
+      throw new NotFoundException('LINE conversation not found');
+    return { id: conversationId, status };
   }
 
   private async lineUserIdOf(conversationId: string): Promise<string> {

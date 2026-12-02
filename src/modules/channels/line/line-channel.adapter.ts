@@ -17,6 +17,7 @@ import { isUniqueConstraint, toChatMessage } from './line-message.mapper';
 import { findOrCreateLineMember } from './line-member.repository';
 import { LineImageArchiveService } from './media/line-image-archive.service';
 import { LineChatImportHook } from './chat-import/line-chat-import.hook';
+import { ROOM_STATUS } from '../../../shared/inbox/room-status';
 
 type SavedIncomingEvent = {
   conversationId: string;
@@ -311,6 +312,14 @@ export class LineChannelAdapter implements ChannelAdapter<
             },
           },
         });
+        // A customer writing into a finished chat (done) opens it again (row
+        // locked by the upsert above, so a handoff lands after this).
+        if (conversation.status === ROOM_STATUS.DONE) {
+          await tx.lineConversation.update({
+            where: { id: conversation.id },
+            data: { status: ROOM_STATUS.OPEN },
+          });
+        }
 
         await tx.lineChatHistory.create({
           data: {

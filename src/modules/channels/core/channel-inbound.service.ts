@@ -14,6 +14,7 @@ import {
 import { ChannelImageArchiveService } from './channel-image-archive.service';
 import { messageParts, type InboundPart } from './channel-message-parts';
 import { sanitizeText } from './channel-text';
+import { ROOM_STATUS } from '../../../shared/inbox/room-status';
 
 /** The room is answering an earlier message; the queue retries with backoff. */
 export class ChannelRoomBusyError extends Error {
@@ -251,6 +252,11 @@ export class ChannelInboundService {
                 lastMessageAt: now,
                 unreadCount: { increment: 1 },
               },
+            }),
+            // A customer writing into a finished chat (done) opens it again.
+            this.prisma.channelConversation.updateMany({
+              where: { id: conversationId, status: ROOM_STATUS.DONE },
+              data: { status: ROOM_STATUS.OPEN },
             }),
             this.prisma.channelContact.update({
               where: { id: contactId },

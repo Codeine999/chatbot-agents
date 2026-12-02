@@ -33,6 +33,7 @@
 | `channelConversations` (`prisma/models/channel/channel.prisma`) | `status` (`open \| waiting_admin`), `unreadCount`, `activeTurnId` (room lock); 1 ห้องต่อ 1 contact (unique) |
 | เปลี่ยนเป็น `waiting_admin` | `UserSessionService.requestAdmin` → `LineHandoffHandler` / `ChannelHandoffHandler` (`where status != waiting_admin`, แจ้งเตือนเฉพาะตอนเปลี่ยนจริง) |
 | กลับเป็น `open` | แอดมินส่งข้อความ (`sendAdminMessage`), `holdBotForAdmin`, `resumeBot` (`line-webhook.service.ts`, `channel-inbox.service.ts`) |
+| `done` (ทำแล้ว 2026-12-03) | แอดมินตั้งเองด้วย `PATCH …/:id/status {status: open\|done}`; นอกนั้นทำงานเหมือน `open` ทุกอย่าง (บอทตอบเอง). ลูกค้าทักใหม่ → `open`, ลูกค้าขอแอดมิน → `waiting_admin`; แอดมินตอบ / admin-hold / resume-bot ไม่เปลี่ยน `done`. ค่าคงที่ `src/shared/inbox/room-status.ts` (ยังไม่มีการเลือกผลลัพธ์ตอนปิดเคสตามแผนแกน B) |
 | รายการห้อง | `pageInboxRooms` (`src/shared/inbox/inbox-page.ts`): กลุ่ม waiting ขึ้นก่อน แล้วเรียง `lastMessageAt` (`order=newest\|oldest`); filter `status: waiting_admin \| open`, `unread`, `q`. หน้าแชท dashboard ใช้ `GET /api/admin/inbox/conversations?channel=all\|line\|facebook` (`src/modules/channels/inbox/`) ที่รวม LINE + Facebook เป็นรายการเดียวด้วย cursor เดียว |
 | ตัวนับแท็บ | `GET /api/admin/inbox/conversations/counts` → `{ allChannels, lineChannels, facebookChannels }` แต่ละตัว `{ all, unread, status: { waitingAdmin, open } }` |
 | สถานะบอท (mute) | Redis `chat:control:{userId}` = ADMIN / PAUSE (ไม่ได้เก็บใน DB, หมดอายุเอง) |

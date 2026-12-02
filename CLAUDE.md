@@ -126,6 +126,7 @@ Kinds: `LINE_AI_REPLY` scope `'*'` (shared by LINE + App, budgets not split yet)
 - `UserSessionService.requestAdmin(userId)` (`session/`): `ChannelHandoffRegistry` picks a handler by userId prefix (`app:` → `AppHandoffHandler` → `channelConversations`); none = LINE path: `lineConversation.status → waiting_admin`, `AdminNotification` only when the status actually changes. **Does not mute the bot**
 - Admin sends a message (`LineWebhookService.sendAdminMessage`, `AppInboxService.sendAdminMessage`) → delivery PUSH + `sessions.mute` (`chat:control:{userId}`=ADMIN, TTL `AUTO_MUTE_WHEN_REPLY`) + `waiting_admin → open`
 - `resume-bot`: DEL mute + status open + `LoadContextService.clear`
+- Room status (`shared/inbox/room-status.ts`): `open | waiting_admin | done`, plain varchar in `lineConversation` and `channelConversations`. `done` = admin marked the chat finished; otherwise it behaves exactly like `open` (bot answers, no mute). Set by hand with `PATCH …/:id/status {status: open|done}`; a customer message turns `done` into `open` in the inbound-save tx, an admin request turns it into `waiting_admin` as usual. Admin reply / admin-hold only touch `waiting_admin`; `resume-bot` keeps `done`
 
 ### 10. Decision log (`decision-log/`)
 

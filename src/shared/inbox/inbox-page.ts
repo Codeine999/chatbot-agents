@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
+import { ROOM_STATUS, ROOM_STATUSES } from './room-status';
 
 export const blankToUndefined = (value: unknown) =>
   value === null || value === '' ? undefined : value;
@@ -18,10 +19,7 @@ export const inboxConversationsQueryObject = z.object({
     z.coerce.number().int().min(1).max(100).optional(),
   ),
   cursor: z.preprocess(blankToUndefined, z.string().max(300).optional()),
-  status: z.preprocess(
-    blankToUndefined,
-    z.enum(['waiting_admin', 'open']).optional(),
-  ),
+  status: z.preprocess(blankToUndefined, z.enum(ROOM_STATUSES).optional()),
   unread: z.preprocess(
     (value) =>
       value === 'true'
@@ -61,7 +59,7 @@ export const isPagedInboxQuery = (query: ListInboxConversationsQuery) =>
 /** What narrows a room list, apart from the page position. */
 export type InboxRoomFilter = Pick<
   ListInboxConversationsQuery,
-  'unread' | 'q' | 'order'
+  'status' | 'unread' | 'q' | 'order'
 >;
 
 export type InboxRoomOrder = NonNullable<ListInboxConversationsQuery['order']>;
@@ -70,13 +68,13 @@ export type InboxRoomOrder = NonNullable<ListInboxConversationsQuery['order']>;
 export type InboxRoomCounts = {
   all: number;
   unread: number;
-  status: { waitingAdmin: number; open: number };
+  status: { waitingAdmin: number; open: number; done: number };
 };
 
 export const emptyInboxRoomCounts = (): InboxRoomCounts => ({
   all: 0,
   unread: 0,
-  status: { waitingAdmin: 0, open: 0 },
+  status: { waitingAdmin: 0, open: 0, done: 0 },
 });
 
 export const addInboxRoomCounts = (
@@ -88,6 +86,7 @@ export const addInboxRoomCounts = (
   status: {
     waitingAdmin: a.status.waitingAdmin + b.status.waitingAdmin,
     open: a.status.open + b.status.open,
+    done: a.status.done + b.status.done,
   },
 });
 
@@ -101,15 +100,27 @@ export function toInboxRoomCounts(
   for (const row of byStatus) {
     const n = row._count._all;
     counts.all += n;
-    if (row.status === 'waiting_admin') counts.status.waitingAdmin += n;
-    else if (row.status === 'open') counts.status.open += n;
+    if (row.status === ROOM_STATUS.WAITING_ADMIN)
+      counts.status.waitingAdmin += n;
+    else if (row.status === ROOM_STATUS.OPEN) counts.status.open += n;
+    else if (row.status === ROOM_STATUS.DONE) counts.status.done += n;
   }
   return counts;
 }
 
-/** The waiting group or the rest; every list pages these two groups apart. */
-export const roomStatusWhere = (waiting: boolean) => ({
-  status: waiting ? 'waiting_admin' : { not: 'waiting_admin' },
+/**
+ * Status condition for one group: the waiting group, or the rest narrowed to
+ * the asked status (`open` / `done`) when there is one.
+ */
+export const roomStatusWhere = (
+  waiting: boolean,
+  status?: ListInboxConversationsQuery['status'],
+) => ({
+  status: waiting
+    ? ROOM_STATUS.WAITING_ADMIN
+    : status && status !== ROOM_STATUS.WAITING_ADMIN
+      ? status
+      : { not: ROOM_STATUS.WAITING_ADMIN },
 });
 
 /** Position after the last room returned; `after` absent = start of the group. */

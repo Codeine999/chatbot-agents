@@ -4,6 +4,7 @@ import {
   Get,
   NotFoundException,
   Param,
+  Patch,
   ParseUUIDPipe,
   Post,
   Query,
@@ -15,6 +16,7 @@ import {
   type StoredChannelKind,
 } from '../../../../shared/channel/channel-kinds';
 import { ListInboxConversationsQueryDto } from '../../../../shared/inbox/inbox-page';
+import { UpdateRoomStatusDto } from '../../../../shared/inbox/room-status';
 import { AdminGuard } from '../../../../shared/guards/admin-guard.decorator';
 import type { AdminRequest } from '../../../admin/admin-jwt-auth.guard';
 import { AdminImageUploadService } from '../../media/admin-image-upload.service';
@@ -153,6 +155,22 @@ export class ChannelInboxController {
       this.admin(request),
       this.channel(channel),
       conversationId,
+    );
+  }
+
+  /** `{ status: 'open' | 'done' }`; done = chat finished, the bot still answers. */
+  @Patch(':conversationId/status')
+  setStatus(
+    @Req() request: AdminRequest,
+    @Param('channel') channel: string | undefined,
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+    @Body() body: UpdateRoomStatusDto,
+  ) {
+    return this.inbox.setConversationStatus(
+      this.admin(request),
+      this.channel(channel),
+      conversationId,
+      body,
     );
   }
 

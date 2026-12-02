@@ -29,6 +29,10 @@ import {
   type InboxRoomFilter,
   type ListInboxConversationsQuery,
 } from '../../../../shared/inbox/inbox-page';
+import {
+  ROOM_STATUS,
+  type UpdateRoomStatusDto,
+} from '../../../../shared/inbox/room-status';
 import { LoadContextService } from '../../../chatbot/context/load-context.service';
 import { TurnMetaStore } from '../../../chatbot/state/turn-meta.store';
 import { CommerceScopeService } from '../../../commerce/commerce-scope.service';
@@ -141,7 +145,7 @@ export class ChannelInboxService {
       where: {
         AND: [
           this.roomScope(companyId, channel),
-          roomStatusWhere(waiting),
+          roomStatusWhere(waiting, filter.status),
           filter.unread ? { unreadCount: { gt: 0 } } : {},
           filter.q
             ? {
@@ -559,6 +563,29 @@ export class ChannelInboxService {
     };
   }
 
+  /**
+   * Admin sets the room status by hand (`open` / `done`). `done` only marks
+   * the chat finished: the bot keeps answering, a customer message makes it
+   * open again and an admin request makes it waiting_admin.
+   */
+  async setConversationStatus(
+    admin: AuthenticatedAdmin,
+    channel: StoredChannelKind,
+    conversationId: string,
+    { status }: UpdateRoomStatusDto,
+  ) {
+    const conversation = await this.requireConversation(
+      admin,
+      channel,
+      conversationId,
+    );
+    await this.prisma.channelConversation.update({
+      where: { id: conversation.id },
+      data: { status },
+    });
+    return { id: conversation.id, status };
+  }
+
   async resumeBot(
     admin: AuthenticatedAdmin,
     channel: StoredChannelKind,
@@ -570,8 +597,9 @@ export class ChannelInboxService {
       conversationId,
     );
     await this.sessions.resume(channelUserId(channel, conversation.contactId));
-    await this.prisma.channelConversation.update({
-      where: { id: conversationId },
+    // Ends an admin request; a finished chat (done) stays finished.
+    await this.prisma.channelConversation.updateMany({
+      where: { id: conversationId, status: { not: ROOM_STATUS.DONE } },
       data: { status: 'open' },
     });
     await this.context.clear(conversationId);
