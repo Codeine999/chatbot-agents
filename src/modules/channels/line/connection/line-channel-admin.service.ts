@@ -159,10 +159,9 @@ export class LineChannelAdminService {
   }
 
   private view(row: PublicLineChannel | null) {
-    const envFallback = this.credentials.hasEnvFallback();
     return {
-      connected: Boolean(row) || envFallback,
-      source: row ? 'db' : envFallback ? 'env' : 'none',
+      connected: Boolean(row),
+      source: row ? 'db' : 'none',
       channelKey: row?.channelKey ?? null,
       channelId: row?.channelId ?? null,
       botUserId: row?.botUserId ?? null,

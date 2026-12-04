@@ -6,12 +6,7 @@ import {
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { SwaggerTheme, SwaggerThemeNameEnum } from 'swagger-themes';
 import { Logger } from '@nestjs/common';
-import type { FastifyCorsOptions } from '@fastify/cors';
-import type { FastifyRequest } from 'fastify';
 import { ZodValidationPipe, cleanupOpenApiDoc } from 'nestjs-zod';
-import fastifyRawBody from 'fastify-raw-body';
-import fastifyMultipart from '@fastify/multipart';
-import fastifyStatic from '@fastify/static';
 import { AppModule } from './app.module';
 import { ConfigService } from '@nestjs/config';
 import { ADMIN_PROFILE_IMAGE_MAX_BYTES } from './modules/admin/constants/admin-upload.constants';
@@ -20,12 +15,8 @@ import {
   APP_BODY_LIMIT_BYTES,
   AppMessageConfig,
 } from './modules/channels/app/app-message.config';
-import {
-  LOCAL_UPLOAD_ROOT,
-  LOCAL_UPLOAD_URL_PREFIX,
-} from './infra/storage/local-object-storage.adapter';
-
-const APP_API_PREFIX = '/api/app/';
+import { APP_API_PREFIX, createCorsDelegator } from './infra/http/cors-policy';
+import { registerHttpPlugins } from './infra/http/fastify-plugins';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -45,84 +36,11 @@ async function bootstrap() {
         route.bodyLimit = APP_BODY_LIMIT_BYTES;
     });
 
-  await app.register(fastifyRawBody, {
-    field: 'rawBody',
-    global: false,
-    runFirst: true,
-    routes: [
-      '/api/line/webhooks',
-      '/api/line/webhooks/:channelKey',
-      '/api/channels/:kind/webhooks',
-      '/api/channels/:kind/webhooks/:routeKey',
-    ],
-  });
-
-  await app.register(fastifyMultipart, {
-    limits: {
-      fileSize: ADMIN_PROFILE_IMAGE_MAX_BYTES,
-      files: 1,
-    },
-  });
-
-  // Local-driver uploads and every file stored before R2 keep being served here.
-  await app.register(fastifyStatic, {
-    root: LOCAL_UPLOAD_ROOT,
-    prefix: `${LOCAL_UPLOAD_URL_PREFIX}/`,
-  });
+  await registerHttpPlugins(app);
 
   const configService = app.get(ConfigService);
-
-  const dashboardOrigins = [
-    'http://localhost:5173',
-    'http://45.144.164.231',
-    'https://keela-agent.online',
-  ];
-  const isDashboardOrigin = (origin: string | undefined) => {
-    const isVercelPreview =
-      origin?.startsWith('https://chatbot-dashboard-r6ac-') &&
-      origin.endsWith('-codeines-projects-0adf5d1d.vercel.app');
-    return !origin || dashboardOrigins.includes(origin) || isVercelPreview;
-  };
-  // A page served by this app itself (Swagger UI at /docs) sends its own
-  // Origin on POST/PATCH. That is same-origin, so CORS has nothing to block.
-  const isSameOrigin = (request: FastifyRequest, origin: string | undefined) =>
-    origin !== undefined &&
-    origin === `${request.protocol}://${request.headers.host}`;
-
-  const dashboardCors: FastifyCorsOptions = {
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: [
-      'Content-Type',
-      'Authorization',
-      'Idempotency-Key',
-      'ngrok-skip-browser-warning',
-    ],
-    credentials: true,
-  };
-
   const appOrigins = app.get(AppMessageConfig).values.allowedOrigins;
-  const appCors: FastifyCorsOptions = {
-    origin: (origin, done) =>
-      done(null, !origin || appOrigins.includes(origin)),
-    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: false,
-  };
-
-  app.enableCors({
-    delegator: (request: FastifyRequest, callback) => {
-      if (request.url.startsWith(APP_API_PREFIX))
-        return callback(null, appCors);
-      callback(null, {
-        ...dashboardCors,
-        origin: (origin, done) => {
-          if (isDashboardOrigin(origin) || isSameOrigin(request, origin))
-            return done(null, true);
-          done(new Error(`Not allowed by CORS: ${origin}`), false);
-        },
-      });
-    },
-  });
+  app.enableCors({ delegator: createCorsDelegator(appOrigins) });
 
   app.useGlobalPipes(new ZodValidationPipe());
 

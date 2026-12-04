@@ -19,7 +19,7 @@ export type LineCredentials = Readonly<{
   secret: string;
   accessToken: string;
   botUserId: string | null;
-  source: 'db' | 'env';
+  source: 'db';
 }>;
 
 /** Key version new ciphertext is written with: CREDENTIAL_ENC_KEY_V<n>. */
@@ -48,7 +48,9 @@ export class LineCredentialService {
       const row = companyId
         ? await this.prisma.lineChannel.findUnique({ where: { companyId } })
         : null;
-      return row ? this.fromRow(row) : this.fromEnv(companyId);
+      if (!row)
+        throw new ServiceUnavailableException('LINE channel is not configured');
+      return this.fromRow(row);
     });
   }
 
@@ -85,14 +87,6 @@ export class LineCredentialService {
     };
   }
 
-  /** True when the environment fallback has both values. */
-  hasEnvFallback(): boolean {
-    return Boolean(
-      this.config.get<string>('LINE_CHANNEL_SECRET') &&
-      this.config.get<string>('LINE_CHANNEL_ACCESS_TOKEN'),
-    );
-  }
-
   private async cached(
     key: string,
     load: () => Promise<LineCredentials>,
@@ -108,8 +102,6 @@ export class LineCredentialService {
     try {
       return (await this.scopes.forLineDeployment()).companyId;
     } catch (error) {
-      // No company or more than one: LINE still runs on the environment
-      // channel, exactly as it did before credentials moved to the database.
       if (error instanceof HttpException) return null;
       throw error;
     }
@@ -133,14 +125,6 @@ export class LineCredentialService {
         'LINE channel credentials are unavailable',
       );
     }
-  }
-
-  private fromEnv(companyId: string | null): LineCredentials {
-    const secret = this.config.get<string>('LINE_CHANNEL_SECRET');
-    const accessToken = this.config.get<string>('LINE_CHANNEL_ACCESS_TOKEN');
-    if (!secret || !accessToken)
-      throw new ServiceUnavailableException('LINE channel is not configured');
-    return { companyId, secret, accessToken, botUserId: null, source: 'env' };
   }
 
   private key(version: number): Buffer {
