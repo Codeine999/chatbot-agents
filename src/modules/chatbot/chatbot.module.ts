@@ -12,6 +12,7 @@ import { UserSessionService } from '../session/user-session.service';
 import { AiModule } from './ai.module';
 import { NotificationModule } from '../admin/notification/notification.module';
 import { LoadContextService } from './context/load-context.service';
+import { ConversationHistoryService } from './context/conversation-history.service';
 import { TurnMetaStore } from './state/turn-meta.store';
 import { StickerIntentService } from './intent/sticker-intent.service';
 import { PrismaModule } from '../../prisma/prisma.module';
@@ -27,6 +28,7 @@ import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service'
     UserSessionService,
     ChannelHandoffRegistry,
     LoadContextService,
+    ConversationHistoryService,
     TurnMetaStore,
     StickerIntentService,
     RichMenuReplyCacheService,

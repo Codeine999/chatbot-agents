@@ -108,3 +108,31 @@ export function decidePhatic(
   // 4. Anything else: general chat answers it in context.
   return { reply: 'GENERAL' };
 }
+
+/**
+ * The customer asked for staff again (or matched the handoff knowledge row)
+ * while the room already waits for them. The first-handoff text is never
+ * repeated: say staff were told at most once per cooldown, and nothing while
+ * an admin is the one talking. Same windows as the waiting-room notice above.
+ */
+export function repeatHandoffNotice(
+  meta: TurnMeta,
+  now: number,
+  limits: PhaticLimits = DEFAULT_PHATIC_LIMITS,
+): 'SILENT' | 'HANDOFF_WAITING' {
+  const ageSec = (at: number) => (now - at) / 1000;
+  if (
+    meta.lastAdminAt !== undefined &&
+    meta.lastAdminAt > (meta.lastActAt ?? 0) &&
+    ageSec(meta.lastAdminAt) <= limits.adminActiveWindowSec
+  ) {
+    return 'SILENT';
+  }
+  if (
+    meta.handoffNoticeAt !== undefined &&
+    ageSec(meta.handoffNoticeAt) <= limits.handoffPingCooldownSec
+  ) {
+    return 'SILENT';
+  }
+  return 'HANDOFF_WAITING';
+}

@@ -232,6 +232,7 @@ export function handoffFromKnowledge(): RouteDecision {
     confidence: 1,
     source: 'DATABASE',
     reason: `knowledge intent ${HANDOFF_INTENT_KEY} → system handoff`,
+    handoffAnchor: true,
   };
 }
 

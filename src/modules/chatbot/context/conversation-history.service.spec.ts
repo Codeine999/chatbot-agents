@@ -1,0 +1,291 @@
+import type { PrismaService } from '../../../prisma/prisma.service';
+import {
+  ConversationHistoryService,
+  historyBefore,
+  type StoredRow,
+} from './conversation-history.service';
+
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 5, 12, minute));
+
+let nextId = 0;
+const row = (
+  sender: StoredRow['sender'],
+  text: string | null,
+  minute: number,
+  extra: Partial<StoredRow> = {},
+): StoredRow => ({
+  id: `r${(nextId += 1)}`,
+  sender,
+  messageType: 'TEXT',
+  text,
+  createdAt: at(minute),
+  ...extra,
+});
+
+const said = (lines: ReturnType<typeof historyBefore>) =>
+  lines.map((line) => [line.speaker, line.text]);
+
+describe('historyBefore', () => {
+  it('ends just before the row of the message being answered, oldest first', () => {
+    const lines = historyBefore(
+      [
+        // A burst: this arrived after the message being answered.
+        row('USER', 'ส่วนอันนี้คือสลิปที่2ค่ะ', 34, { id: 'b' }),
+        row('USER', 'อันนี้คือสลิปรอบแรกที่หนูจอง', 33, { id: 'a' }),
+        row('USER', null, 32, { messageType: 'IMAGE' }),
+        row('AI', 'รับทราบค่ะ เดี๋ยวแอดมินจะเข้ามาดูแลให้นะคะ', 31),
+        row('USER', 'รอบแรก4คน รอบที่2 2คนค่ะ', 30),
+      ],
+      'a',
+    );
+
+    expect(said(lines)).toEqual([
+      ['customer', 'รอบแรก4คน รอบที่2 2คนค่ะ'],
+      ['bot', 'รับทราบค่ะ เดี๋ยวแอดมินจะเข้ามาดูแลให้นะคะ'],
+      ['customer', '[ส่งรูปภาพ]'],
+    ]);
+  });
+
+  it('finds the message by id when the customer sent the same words twice', () => {
+    const lines = historyBefore(
+      [
+        row('USER', 'อันนี้ค่ะ', 40, { id: 'B' }),
+        row('USER', null, 39, { messageType: 'IMAGE' }),
+        row('USER', 'อันนี้ค่ะ', 38, { id: 'A' }),
+        row('USER', 'รอบแรก4คน รอบที่2 2คนค่ะ', 37),
+      ],
+      'A',
+    );
+
+    expect(said(lines)).toEqual([['customer', 'รอบแรก4คน รอบที่2 2คนค่ะ']]);
+  });
+
+  it('gives no history when the current message is not among the rows', () => {
+    expect(historyBefore([row('USER', 'สวัสดีค่ะ', 1)], 'missing')).toEqual([]);
+  });
+
+  it('names admin replies and skips replies that never reached the customer', () => {
+    const lines = historyBefore(
+      [
+        row('USER', 'อันนี้ด้วยค่ะ', 10, { id: 'cur' }),
+        row('AI', 'ข้อความที่ยังส่งไม่ถึง', 9, { undelivered: true }),
+        row('ADMIN', 'ส่งสลิปมาได้เลยค่ะ', 8),
+      ],
+      'cur',
+    );
+
+    expect(lines).toEqual([
+      { speaker: 'admin', text: 'ส่งสลิปมาได้เลยค่ะ', at: at(8).getTime() },
+    ]);
+  });
+
+  it('stops at a registration reply so the form never reaches a prompt', () => {
+    const lines = historyBefore(
+      [
+        row('USER', 'อันนี้เลื่อนได้ไหมคะ', 20, { id: 'cur' }),
+        row('AI', 'สวัสดีค่ะ', 19),
+        row('SYSTEM', 'สมัครสมาชิกสำเร็จค่ะ', 18, { registration: true }),
+        row('USER', 'สมชาย ใจดี กสิกร 1234567890', 17),
+      ],
+      'cur',
+    );
+
+    expect(said(lines)).toEqual([['bot', 'สวัสดีค่ะ']]);
+  });
+
+  it('keeps at most eight lines and nothing older than six hours before the message', () => {
+    const many = Array.from({ length: 12 }, (_, i) =>
+      row('USER', `ข้อความ ${i}`, 50 - i),
+    );
+    expect(
+      historyBefore([row('USER', 'อันนี้', 51, { id: 'cur' }), ...many], 'cur'),
+    ).toHaveLength(8);
+
+    const old = historyBefore(
+      [
+        row('USER', 'อันนี้', 0, { id: 'cur' }),
+        {
+          ...row('USER', 'เมื่อวาน', 0),
+          createdAt: new Date(at(0).getTime() - 7 * 3600_000),
+        },
+      ],
+      'cur',
+    );
+    expect(old).toEqual([]);
+  });
+
+  it('redacts personal data the customer typed', () => {
+    const [line] = historyBefore(
+      [
+        row('USER', 'อันนี้', 2, { id: 'cur' }),
+        row('USER', 'เลขบัตร 1234567890123', 1),
+      ],
+      'cur',
+    );
+
+    expect(line.text).not.toContain('1234567890123');
+  });
+
+  it("redacts the customer's phone echoed by the bot but keeps the shop's own number", () => {
+    const lines = historyBefore(
+      [
+        row('USER', 'อันนี้ค่ะ', 5, { id: 'cur' }),
+        row('AI', 'รับเบอร์ 0812345678 แล้วค่ะ โทรสอบถามได้ที่ 021234567', 4),
+        row('USER', 'เบอร์ 0812345678 ค่ะ', 3),
+      ],
+      'cur',
+    );
+
+    const bot = lines.find((line) => line.speaker === 'bot');
+    expect(bot?.text).not.toContain('0812345678');
+    expect(bot?.text).toContain('021234567');
+  });
+
+  it('reads the same rows when the turn is retried after more messages arrived', () => {
+    const before = [
+      row('USER', 'อันนี้ด้วยค่ะ', 5, { id: 'cur' }),
+      row('USER', 'สวัสดีค่ะ', 4),
+    ];
+    const later = [row('USER', 'ยังคะ', 6), ...before];
+
+    expect(historyBefore(later, 'cur')).toEqual(historyBefore(before, 'cur'));
+  });
+});
+
+describe('ConversationHistoryService', () => {
+  const MESSAGE_ID = '11111111-2222-4333-8444-555555555555';
+
+  const prismaWith = () => {
+    const lineAnchor = jest.fn(() =>
+      Promise.resolve({ id: 'l-cur', createdAt: at(2) }),
+    );
+    const lineRows = jest.fn(() =>
+      Promise.resolve([
+        { ...row('USER', 'อันนี้', 2, { id: 'l-cur' }), deliveryId: null },
+        { ...row('SYSTEM', 'สมัครสำเร็จ', 1), deliveryId: 'd-reg' },
+        { ...row('USER', 'ชื่อ สมชาย', 0), deliveryId: null },
+      ]),
+    );
+    const deliveries = jest.fn(() =>
+      Promise.resolve([
+        { id: 'd-reg', context: { response: { source: 'REGISTRATION' } } },
+      ]),
+    );
+    const channelAnchor = jest.fn(() =>
+      Promise.resolve({ id: MESSAGE_ID, createdAt: at(2) }),
+    );
+    const channelRows = jest.fn(() =>
+      Promise.resolve([
+        {
+          ...row('USER', 'อันนี้', 2, { id: MESSAGE_ID }),
+          status: 'PROCESSING',
+        },
+        { ...row('AI', 'ยังส่งอยู่', 1), status: 'PENDING' },
+        { ...row('AI', 'ส่งแล้ว', 0), status: 'SENT' },
+      ]),
+    );
+    return {
+      prisma: {
+        lineChatHistory: { findFirst: lineAnchor, findMany: lineRows },
+        lineDelivery: { findMany: deliveries },
+        channelMessage: { findFirst: channelAnchor, findMany: channelRows },
+      } as unknown as PrismaService,
+      lineAnchor,
+      lineRows,
+      channelAnchor,
+      channelRows,
+    };
+  };
+
+  it('finds a LINE message by its webhook event id and reads LIVE rows only', async () => {
+    const m = prismaWith();
+
+    const lines = await new ConversationHistoryService(m.prisma).recent({
+      conversationId: 'c1',
+      turnId: 'evt-1',
+    });
+
+    const [anchorQuery] = m.lineAnchor.mock.calls[0] as unknown as [
+      { where: Record<string, unknown> },
+    ];
+    expect(anchorQuery.where).toMatchObject({
+      conversationId: 'c1',
+      source: 'LIVE',
+      rawEvent: { path: ['webhookEventId'], equals: 'evt-1' },
+    });
+    const [rowsQuery] = m.lineRows.mock.calls[0] as unknown as [
+      { where: { source: string; createdAt: { lte: Date } }; orderBy: unknown },
+    ];
+    expect(rowsQuery.where.source).toBe('LIVE');
+    expect(rowsQuery.where.createdAt.lte).toEqual(at(2));
+    expect(rowsQuery.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+    // The registration reply and the form before it are cut.
+    expect(lines).toEqual([]);
+    expect(m.channelAnchor).not.toHaveBeenCalled();
+  });
+
+  it('finds a Facebook message by the id in its turn id and skips unsent replies', async () => {
+    const m = prismaWith();
+
+    const lines = await new ConversationHistoryService(m.prisma).recent({
+      channel: 'FACEBOOK',
+      conversationId: 'c1',
+      turnId: `fb:${MESSAGE_ID}`,
+    });
+
+    expect(m.channelAnchor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: MESSAGE_ID, conversationId: 'c1', sender: 'USER' },
+      }),
+    );
+    expect(m.channelRows).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+    );
+    expect(said(lines)).toEqual([['bot', 'ส่งแล้ว']]);
+  });
+
+  it('gives no history for a turn id of another channel', async () => {
+    const m = prismaWith();
+
+    await expect(
+      new ConversationHistoryService(m.prisma).recent({
+        channel: 'FACEBOOK',
+        conversationId: 'c1',
+        turnId: `app:${MESSAGE_ID}`,
+      }),
+    ).resolves.toEqual([]);
+    expect(m.channelAnchor).not.toHaveBeenCalled();
+    expect(m.channelRows).not.toHaveBeenCalled();
+  });
+
+  it('gives no history when the current message is not found', async () => {
+    const m = prismaWith();
+    m.lineAnchor.mockResolvedValueOnce(null as never);
+
+    await expect(
+      new ConversationHistoryService(m.prisma).recent({
+        conversationId: 'c1',
+        turnId: 'evt-1',
+      }),
+    ).resolves.toEqual([]);
+    expect(m.lineRows).not.toHaveBeenCalled();
+  });
+
+  it('a room-less turn or a failed read gives no history instead of failing the turn', async () => {
+    const m = prismaWith();
+    m.channelRows.mockRejectedValueOnce(new Error('db down'));
+    const service = new ConversationHistoryService(m.prisma);
+
+    await expect(service.recent({ turnId: 'evt-1' })).resolves.toEqual([]);
+    await expect(service.recent({ conversationId: 'c1' })).resolves.toEqual([]);
+    await expect(
+      service.recent({
+        channel: 'APP',
+        conversationId: 'c1',
+        turnId: `app:${MESSAGE_ID}`,
+      }),
+    ).resolves.toEqual([]);
+  });
+});

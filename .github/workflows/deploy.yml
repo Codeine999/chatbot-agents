@@ -2,7 +2,7 @@ name: deploy-backend
 
 on:
   push:
-    branches: [understanding]
+    branches: [clarify]
   workflow_dispatch:
 
 env:
@@ -26,9 +26,15 @@ jobs:
         with:
           context: .
           push: true
+
+         # tags: |
+          # ${{ env.IMAGE }}:latest
+          # ${{ env.IMAGE }}:${{ github.sha }}
+          # ${{ env.IMAGE }}:${{ github.sha }}
           tags: |
-            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:keela
             ${{ env.IMAGE }}:${{ github.sha }}
+
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - uses: appleboy/ssh-action@v1
@@ -38,14 +44,23 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
             set -e
-            cd /opt/containerd/app/kuilimhung
-            docker compose pull core-api
+
+            # cd /opt/containerd/app/kuilimhung
+            cd /opt/containerd/app/keela
+
+            # docker compose pull core-api
+            docker compose pull keela-api
+
             # Migrate with the new image before it serves traffic: Prisma writes
             # every column it knows, so new code on the old schema fails its
             # inserts (and a queued message failed that way is lost). The old
             # container keeps running meanwhile; additive migrations do not
             # affect it. A migration that drops or renames a column needs its
             # own two-step release.
-            docker compose run --rm --no-deps -T core-api npx prisma migrate deploy
-            docker compose up -d core-api
+
+            #docker compose run --rm --no-deps -T core-api npx prisma migrate deploy
+            #docker compose up -d core-api
+            docker compose run --rm --no-deps -T keela-api npx prisma migrate deploy
+            docker compose up -d keela-api
+
             docker image prune -f

@@ -34,12 +34,24 @@ import {
   TurnMetaStore,
   askedTextOf,
   roomStateOf,
+  type TurnMeta,
 } from './state/turn-meta.store';
+import { ConversationHistoryService } from './context/conversation-history.service';
+import {
+  linesFromContext,
+  promisesStaff,
+} from './answer/clarify/clarify-prompt';
+import {
+  repeatHandoffNotice,
+  type PhaticLimits,
+} from './intent/utils/phatic-policy';
+import { readTurnUnderstandingConfig } from './state/turn-understanding.config';
 
 @Injectable()
 export class ChatbotService {
   private readonly logger = new Logger(ChatbotService.name);
   private readonly aiMaxMessageLength: number;
+  private readonly waitingLimits: PhaticLimits;
 
   constructor(
     private readonly intentRouterService: IntentRouterService,
@@ -52,10 +64,12 @@ export class ChatbotService {
     private readonly configService: ConfigService,
     @Optional() private readonly decisionTrace?: DecisionTraceService,
     @Optional() private readonly turnMeta?: TurnMetaStore,
+    @Optional() private readonly history?: ConversationHistoryService,
   ) {
     this.aiMaxMessageLength = Number(
       this.configService.get('AI_MAX_MESSAGE_LENGTH') ?? 1000,
     );
+    this.waitingLimits = readTurnUnderstandingConfig(configService).limits;
   }
 
   async handleTextMessage(request: ChatRequest): Promise<ChatResponse> {
@@ -268,13 +282,14 @@ export class ChatbotService {
       }
 
       case 'CLARIFY':
-        return this.response(
-          CLARIFY_MESSAGE,
-          'RULE',
-          'INCLUDE',
-          'ASKED',
-          CLARIFY_MESSAGE,
-        );
+        return this.clarifyResponse(input, {
+          ...usage,
+          channel,
+          preview,
+          recentMessages,
+          metaKey,
+          ...(roomState ? { roomState } : {}),
+        });
 
       case 'SMALL_TALK_REPLY':
         return this.smallTalkResponse(decision.smallTalk?.reply, input, {
@@ -348,7 +363,13 @@ export class ChatbotService {
       }
 
       case 'CONTACT_ADMIN':
-        return this.contactAdminResponse(userId, decision.businessFallback);
+        return this.contactAdminResponse(
+          userId,
+          decision.businessFallback,
+          decision.handoffAnchor === true
+            ? { meta: meta ?? {}, metaKey }
+            : undefined,
+        );
 
       case 'FALLBACK': {
         return this.contactAdminResponse(userId, true);
@@ -588,9 +609,15 @@ export class ChatbotService {
     };
   }
 
+  /**
+   * `anchor` is passed only when the knowledge row decided the handoff
+   * (`handoffAnchor`). A request the customer typed or tapped is confirmed
+   * every time, as before.
+   */
   private async contactAdminResponse(
     userId: string,
     businessFallback = false,
+    anchor?: { meta: TurnMeta; metaKey?: string },
   ): Promise<ChatResponse> {
     this.decisionTrace?.handoff(
       businessFallback ? 'BUSINESS_FALLBACK' : 'CONTACT_ADMIN',
@@ -602,13 +629,142 @@ export class ChatbotService {
       return this.fallbackResponse(userId, fallback.text);
     }
 
-    await this.userSessionService.requestAdmin(userId);
+    const request = await this.userSessionService.requestAdmin(userId);
+    if (anchor && request === 'ALREADY_WAITING')
+      return this.repeatHandoff(anchor.meta);
+    // Start the cooldown now, not when delivery finishes: a second message
+    // that arrives before the first notice is sent must not get another one.
+    if (anchor?.metaKey && request === 'REQUESTED')
+      await this.turnMeta?.markHandoffNotice(anchor.metaKey);
     return this.response(
       this.replyTemplateService.contactAdmin(),
       'RULE',
       'CLEAR',
       'HANDOFF_NOTICE',
     );
+  }
+
+  /**
+   * The room already waits for staff and the knowledge row matched again
+   * ("ชำระเงินแล้วครับ", "เอา2คน" in real chats). Repeating "เดี๋ยวแอดมินจะเข้ามา
+   * ดูแล" to every message tells the customer nothing new, so the waiting
+   * notice is said at most once per cooldown and never while an admin talks.
+   * EXCLUDE: the context was cleared by the first handoff; clearing it again
+   * would drop answers given since.
+   */
+  private async repeatHandoff(meta: TurnMeta): Promise<ChatResponse> {
+    const notice = repeatHandoffNotice(meta, Date.now(), this.waitingLimits);
+    this.decisionTrace?.note('handoff', {
+      repeatNotice: notice === 'SILENT' ? 'SUPPRESSED' : 'WAITING',
+    });
+    if (notice === 'SILENT') {
+      this.decisionTrace?.answer({ mode: 'HANDOFF_SUPPRESSED' });
+      return this.response('', 'SYSTEM', 'EXCLUDE');
+    }
+    const particle = await this.aiChatService.politeParticle();
+    this.decisionTrace?.answer({ mode: 'HANDOFF_WAITING' });
+    return this.response(
+      this.replyTemplateService.handoffWaiting(particle),
+      'RULE',
+      'EXCLUDE',
+      'HANDOFF_NOTICE',
+    );
+  }
+
+  /**
+   * The message points at something search could not resolve ("อันนี้").
+   * One model call reads the room's recent messages (photos and admin
+   * replies included) and asks about it in the conversation's own terms,
+   * acknowledges a photo the waiting room already holds, or flags that staff
+   * must check, in which case the handoff is made here for real: a reply that
+   * says staff will look must never leave the room unrequested. The fixed
+   * text is only the fallback when no model answer is usable.
+   */
+  private async clarifyResponse(
+    input: string,
+    context: LineAiUsageContext & {
+      userId: string;
+      channel?: ChatChannelKind;
+      preview?: boolean;
+      recentMessages: readonly ChatContextMessage[];
+      metaKey?: string;
+      roomState?: RoomStateContext;
+    },
+  ): Promise<ChatResponse> {
+    const { channel, preview, recentMessages, metaKey, roomState, ...usage } =
+      context;
+    const stored = preview
+      ? []
+      : ((await this.history?.recent({
+          channel,
+          conversationId: usage.conversationId,
+          turnId: usage.turnId,
+        })) ?? []);
+    const history = stored.length ? stored : linesFromContext(recentMessages);
+    this.decisionTrace?.note('answer', {
+      clarifyHistory: history.length,
+      historySource: stored.length ? 'DATABASE' : 'CONTEXT',
+    });
+
+    const reply = await this.aiChatService.askClarify(input, {
+      ...usage,
+      ...(roomState ? { roomState } : {}),
+      history,
+    });
+    if (!reply) return this.clarifyTemplate();
+
+    const waiting = roomState?.waitingForStaff === true;
+    // The reply may promise staff without setting the flag; make the promise
+    // true rather than leave the customer waiting for nobody.
+    const needsStaff =
+      reply.needsStaff ||
+      (!waiting && !reply.asksCustomer && promisesStaff(reply.reply));
+    if (needsStaff) {
+      if (!reply.needsStaff)
+        this.decisionTrace?.note('answer', { clarifyStaff: 'INFERRED' });
+      const request = await this.userSessionService.requestAdmin(usage.userId);
+      // Nobody can be told: a reply that promises staff would be false.
+      if (request === 'NO_ROOM') return this.clarifyTemplate();
+      if (request === 'REQUESTED') {
+        if (metaKey) await this.turnMeta?.markHandoffNotice(metaKey);
+        this.decisionTrace?.handoff('CLARIFY');
+        this.decisionTrace?.answer({ mode: 'CLARIFY_HANDOFF' });
+        // First handoff clears context, like every other first handoff.
+        return this.response(reply.reply, 'AI', 'CLEAR', 'HANDOFF_NOTICE');
+      }
+      this.decisionTrace?.answer({ mode: 'CLARIFY' });
+      return this.response(reply.reply, 'AI', 'EXCLUDE', 'HANDOFF_NOTICE');
+    }
+
+    this.decisionTrace?.answer({ mode: 'CLARIFY' });
+    if (reply.asksCustomer) {
+      return {
+        ...this.response(reply.reply, 'AI', 'INCLUDE', 'ASKED', reply.reply),
+        clarifying: true,
+      };
+    }
+    // An acknowledgement asks nothing: the next message is not its answer,
+    // and it must not push the topic out of the three-turn context.
+    return this.response(
+      reply.reply,
+      'AI',
+      'EXCLUDE',
+      waiting ? 'HANDOFF_NOTICE' : 'ACKED',
+    );
+  }
+
+  private clarifyTemplate(): ChatResponse {
+    this.decisionTrace?.answer({ mode: 'CLARIFY_TEMPLATE' });
+    return {
+      ...this.response(
+        CLARIFY_MESSAGE,
+        'RULE',
+        'INCLUDE',
+        'ASKED',
+        CLARIFY_MESSAGE,
+      ),
+      clarifying: true,
+    };
   }
 
   private async fallbackResponse(

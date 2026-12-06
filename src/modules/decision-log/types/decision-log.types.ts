@@ -10,6 +10,8 @@ export const DECISION_ANSWER_TYPES = [
   'MIXED_KNOWLEDGE',
   'PRODUCT',
   'GENERAL',
+  /** The model asked what an unresolved "อันนี้" meant. */
+  'CLARIFY',
   'IMAGE',
   'RULE',
   'MENU',

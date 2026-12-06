@@ -24,6 +24,8 @@ type StoredChatTurn = {
   assistantText: string;
   assistantSource: ChatResponseSource;
   catalogRefs?: readonly CatalogRef[];
+  /** Optional: turns stored before the flag existed read as not clarifying. */
+  clarifying?: true;
 };
 
 export type AppendContextTurnParams = Readonly<{
@@ -74,6 +76,7 @@ export class LoadContextService {
             source: turn.assistantSource,
             createdAt: turn.createdAt,
             catalogRefs: this.catalogRefs(turn.catalogRefs),
+            ...(turn.clarifying === true ? { clarifying: true as const } : {}),
           },
         );
       }
@@ -119,6 +122,7 @@ export class LoadContextService {
       assistantText,
       assistantSource: response.source,
       catalogRefs: this.catalogRefs(response.catalogRefs),
+      ...(response.clarifying === true ? { clarifying: true as const } : {}),
     };
 
     const key = this.contextKey(conversationId);
