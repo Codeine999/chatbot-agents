@@ -26,13 +26,11 @@ export class ChannelRoomBusyError extends Error {
 }
 
 const MAX_TEXT = 2000;
-const UNSUPPORTED_REPLY: ChatResponse = {
-  text: 'ขออภัย ตอนนี้ระบบตอบได้เฉพาะข้อความตัวอักษร รบกวนพิมพ์คำถามเป็นข้อความนะคะ',
-  source: 'SYSTEM',
-  contextPolicy: 'EXCLUDE',
-};
 
-/** A file is for staff: stored, and the bot stays silent. */
+/**
+ * A file, sticker, Like or other attachment the bot cannot read is for staff:
+ * stored, and the bot stays silent.
+ */
 const NO_REPLY: ChatResponse = {
   text: '',
   source: 'SYSTEM',
@@ -299,11 +297,7 @@ export class ChannelInboundService {
           companyId,
           text,
           image: Boolean(image),
-          response: file
-            ? NO_REPLY
-            : unsupported
-              ? UNSUPPORTED_REPLY
-              : undefined,
+          response: file || unsupported ? NO_REPLY : undefined,
           handoffPending,
         },
         this.store,
