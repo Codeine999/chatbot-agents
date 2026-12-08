@@ -11,6 +11,7 @@ export type InboundPart = Readonly<{
   unsupported?: boolean;
   image?: InboundImage;
   file?: InboundFile;
+  sticker?: InboundImage;
 }>;
 
 /**
@@ -30,10 +31,12 @@ export function messageParts(message: InboundMessage): InboundPart[] {
     unsupported,
     images = [],
     files = [],
+    sticker,
   } = message;
   const attachments = [
     ...images.map((image) => ({ image })),
     ...files.map((file) => ({ file })),
+    ...(sticker ? [{ sticker }] : []),
   ];
   const hasBody = Boolean(text || unsupported) || !attachments.length;
   const parts: InboundPart[] = attachments.map((attachment, index) => {

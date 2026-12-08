@@ -33,8 +33,14 @@ export type InboundMessage = Readonly<{
    */
   files?: readonly InboundFile[];
   /**
-   * Content the chatbot cannot read yet (file, image, location). The gateway
-   * answers with a fixed message and never calls the model.
+   * A sticker (Facebook's Like button included). Kept as an image for the
+   * inbox, like a photo, but never handed to staff and never answered.
+   * Fetched with `fetchImage`.
+   */
+  sticker?: InboundImage;
+  /**
+   * Content the chatbot cannot read yet (other files, location, audio). It is
+   * stored for staff and the bot stays silent.
    */
   unsupported?: boolean;
   /** Epoch ms from the platform. */
@@ -107,9 +113,9 @@ export interface ChannelConnector {
    */
   sendImage?(target: OutboundTarget, url: string): Promise<SendResult>;
   /**
-   * The bytes of one of `InboundMessage.images`. Throws when they cannot be
-   * fetched or are not an acceptable image. Required of a connector that sets
-   * `images`.
+   * The bytes of one of `InboundMessage.images` or its `sticker`. Throws when
+   * they cannot be fetched or are not an acceptable image. Required of a
+   * connector that sets either.
    */
   fetchImage?(image: InboundImage): Promise<DownloadedImage>;
   /**

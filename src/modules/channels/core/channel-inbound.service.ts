@@ -187,15 +187,17 @@ export class ChannelInboundService {
     { contactId }: InboundContact,
     part: InboundPart,
   ): Promise<void> {
-    const { image, file, unsupported, externalMessageId } = part;
+    const { image, file, sticker, unsupported, externalMessageId } = part;
     // What the room preview and chat context call this message.
     const text = image
       ? '[image]'
       : file
         ? '[file]'
-        : unsupported
-          ? '[attachment]'
-          : sanitizeText(part.text).slice(0, MAX_TEXT);
+        : sticker
+          ? '[sticker]'
+          : unsupported
+            ? '[attachment]'
+            : sanitizeText(part.text).slice(0, MAX_TEXT);
     if (!text) return;
 
     const { id: conversationId, handoffPending } = await this.conversation(
@@ -246,11 +248,13 @@ export class ChannelInboundService {
                   ? 'IMAGE'
                   : file
                     ? 'FILE'
-                    : unsupported
-                      ? 'UNSUPPORTED'
-                      : 'TEXT',
-                // As on LINE, a photo or file row has no text.
-                text: image || file ? null : text,
+                    : sticker
+                      ? 'STICKER'
+                      : unsupported
+                        ? 'UNSUPPORTED'
+                        : 'TEXT',
+                // As on LINE, a photo, file or sticker row has no text.
+                text: image || file || sticker ? null : text,
                 fileName: file?.name,
                 externalMessageId,
                 status: 'PROCESSING',
@@ -285,6 +289,7 @@ export class ChannelInboundService {
       // In the background, and also while the pipeline is paused: the inbox
       // needs the photo whether or not the bot runs.
       if (image) this.images.fetchAndKeep(kind, messageId, image);
+      if (sticker) this.images.fetchAndKeep(kind, messageId, sticker);
       if (file) this.files.fetchAndKeep(kind, messageId, file);
 
       // Answered already: this resumes a delivery that has not finished.
@@ -297,7 +302,7 @@ export class ChannelInboundService {
           companyId,
           text,
           image: Boolean(image),
-          response: file || unsupported ? NO_REPLY : undefined,
+          response: file || sticker || unsupported ? NO_REPLY : undefined,
           handoffPending,
         },
         this.store,

@@ -187,3 +187,74 @@ describe('FacebookConnector with database credentials', () => {
     fetchMock.mockRestore();
   });
 });
+
+describe('FacebookConnector stickers', () => {
+  const withMessage = (message: Record<string, unknown>) =>
+    JSON.parse(
+      JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: PAGE_ID,
+            messaging: [
+              {
+                sender: { id: 'psid-1' },
+                recipient: { id: PAGE_ID },
+                timestamp: 1,
+                message: { mid: 'm1', ...message },
+              },
+            ],
+          },
+        ],
+      }),
+    ) as unknown;
+  const STICKER_URL = 'https://scontent.xx.fbcdn.net/v/t39.1997-6/like.png';
+
+  it('reads a sticker (the Like button) as a sticker, not a photo', async () => {
+    const { connector } = build();
+    const [message] = await connector.parse(
+      withMessage({
+        sticker_id: 369239263222822,
+        attachments: [
+          {
+            type: 'image',
+            payload: { url: STICKER_URL, sticker_id: 369239263222822 },
+          },
+        ],
+      }),
+      CHANNEL_KEY,
+    );
+    expect(message).toMatchObject({
+      text: '',
+      sticker: { url: STICKER_URL },
+    });
+    expect(message.images).toBeUndefined();
+    expect(message.unsupported).toBeUndefined();
+  });
+
+  it('still reads a plain image as a photo', async () => {
+    const { connector } = build();
+    const [message] = await connector.parse(
+      withMessage({
+        attachments: [{ type: 'image', payload: { url: STICKER_URL } }],
+      }),
+      CHANNEL_KEY,
+    );
+    expect(message.images).toEqual([{ url: STICKER_URL }]);
+    expect(message.sticker).toBeUndefined();
+  });
+
+  it('keeps other attachments unsupported', async () => {
+    const { connector } = build();
+    const [message] = await connector.parse(
+      withMessage({
+        attachments: [
+          { type: 'audio', payload: { url: 'https://cdn.fbsbx.com/a.mp4' } },
+        ],
+      }),
+      CHANNEL_KEY,
+    );
+    expect(message).toMatchObject({ unsupported: true });
+    expect(message.sticker).toBeUndefined();
+  });
+});

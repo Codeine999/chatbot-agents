@@ -65,6 +65,19 @@ export const photoUrls = (attachments: readonly unknown[]): string[] =>
     })
     .slice(0, MAX_PHOTOS_PER_MESSAGE);
 
+/**
+ * The sticker of a message, if it has one. Messenger sends one sticker per
+ * message, with nothing else.
+ */
+export const stickerUrl = (attachments: readonly unknown[]): string | null => {
+  for (const raw of attachments) {
+    const photo = photoSchema.safeParse(raw);
+    if (photo.success && photo.data.payload.sticker_id !== undefined)
+      return photo.data.payload.url;
+  }
+  return null;
+};
+
 const fileSchema = z.object({
   type: z.literal('file'),
   payload: z.object({ url: z.string().url() }),

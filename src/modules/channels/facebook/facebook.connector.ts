@@ -29,6 +29,7 @@ import {
   parseMessaging,
   pdfFiles,
   photoUrls,
+  stickerUrl,
 } from './facebook.schema';
 
 /** Graph error codes that mean "slow down / try later". */
@@ -243,13 +244,15 @@ function toInbound(
     const text = message.text?.trim() ?? '';
     const images = photoUrls(message.attachments ?? []).map((url) => ({ url }));
     const files = pdfFiles(message.attachments ?? []);
-    if (text || images.length || files.length)
+    const sticker = stickerUrl(message.attachments ?? []);
+    if (text || images.length || files.length || sticker)
       return {
         ...base,
         externalMessageId: message.mid,
         text,
         ...(images.length ? { images } : {}),
         ...(files.length ? { files } : {}),
+        ...(sticker ? { sticker: { url: sticker } } : {}),
       };
     if (message.attachments?.length)
       return {

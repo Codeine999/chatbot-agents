@@ -103,7 +103,10 @@ export class ChannelEventsProcessor {
     }
     // As on LINE, only text is checked: attachments alone would read as repeats.
     const attachmentOnly =
-      !message.text && Boolean(message.images?.length || message.files?.length);
+      !message.text &&
+      Boolean(
+        message.images?.length || message.files?.length || message.sticker,
+      );
     if (!message.unsupported && !attachmentOnly) {
       const check = await this.spam.check(userId, message.text);
       if (check.spam) {
