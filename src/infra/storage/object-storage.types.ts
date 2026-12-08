@@ -40,8 +40,12 @@ export interface ObjectStorageAdapter {
   get(location: StoredObjectLocation): Promise<Buffer | null>;
   /** Deleting a missing object is not an error. */
   delete(location: StoredObjectLocation): Promise<void>;
-  /** A URL a browser can open: public URL, or a signed one for private objects. */
-  url(location: StoredObjectLocation): Promise<string>;
+  /**
+   * A URL a browser can open: public URL, or a signed one for private objects.
+   * With `downloadName` a signed URL makes the browser save the file under that
+   * name instead of showing it.
+   */
+  url(location: StoredObjectLocation, downloadName?: string): Promise<string>;
 }
 
 /**

@@ -1,4 +1,5 @@
 import { LineChatMessageType, Prisma } from '../../../generated/prisma/client';
+import { isPdfName, safeFileName } from '../../../shared/media/customer-file';
 import type {
   LineMessageEvent,
   LinePostbackEvent,
@@ -16,6 +17,8 @@ export type IncomingLineChatMessage = {
   stickerId?: string;
   stickerResourceType?: string;
   mediaUrl?: string | null;
+  fileName?: string;
+  fileSize?: number;
   postbackData?: string;
 };
 
@@ -55,6 +58,19 @@ function toMessageEventChatMessage(
       lineMessageId: message.id,
       replyToken: event.replyToken,
       mediaUrl: null,
+    };
+  }
+
+  if (message.type === 'file') {
+    if (!isPdfName(message.fileName)) return null;
+    return {
+      messageType: LineChatMessageType.FILE,
+      lastMessage: '[file]',
+      lineMessageId: message.id,
+      replyToken: event.replyToken,
+      mediaUrl: null,
+      fileName: safeFileName(message.fileName),
+      fileSize: message.fileSize,
     };
   }
 

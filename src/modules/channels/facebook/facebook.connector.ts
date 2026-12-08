@@ -4,6 +4,7 @@ import type {
   ChannelConnector,
   ContactProfile,
   DownloadedImage,
+  InboundFile,
   InboundImage,
   InboundMessage,
   OutboundTarget,
@@ -16,13 +17,17 @@ import {
   FacebookCredentialService,
   type FacebookCredentials,
 } from './facebook-credential.service';
-import { downloadMessengerImage } from './facebook-image';
+import {
+  downloadMessengerFile,
+  downloadMessengerImage,
+} from './facebook-image';
 import {
   facebookWebhookSchema,
   graphErrorSchema,
   graphProfileSchema,
   graphSendResultSchema,
   parseMessaging,
+  pdfFiles,
   photoUrls,
 } from './facebook.schema';
 
@@ -163,6 +168,10 @@ export class FacebookConnector implements ChannelConnector, OnModuleInit {
     return downloadMessengerImage(url, this.config.transport.sendTimeoutMs);
   }
 
+  fetchFile({ url }: InboundFile): Promise<Buffer> {
+    return downloadMessengerFile(url);
+  }
+
   async send(target: OutboundTarget, text: string): Promise<SendResult> {
     return this.post(target, { text });
   }
@@ -233,12 +242,14 @@ function toInbound(
     if (message.is_echo) return null; // our own reply coming back
     const text = message.text?.trim() ?? '';
     const images = photoUrls(message.attachments ?? []).map((url) => ({ url }));
-    if (text || images.length)
+    const files = pdfFiles(message.attachments ?? []);
+    if (text || images.length || files.length)
       return {
         ...base,
         externalMessageId: message.mid,
         text,
         ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
       };
     if (message.attachments?.length)
       return {

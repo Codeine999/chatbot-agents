@@ -105,6 +105,9 @@ model ChannelMessage {
   messageType    String               @default("TEXT") @db.VarChar(20)
   text           String?
   mediaUrl       String?
+  /// FILE messages only. `mediaUrl` holds the stored copy.
+  fileName       String?
+  fileSize       Int?
   /// Client idempotency key (admin messages use "admin:<hash>").
   clientMessageId String?             @db.VarChar(64)
   /// A bot reply points back at its inbound message 1:1 (no FK on purpose; the unique index prevents duplicates).

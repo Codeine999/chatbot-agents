@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isPdfName, safeFileName } from '../../../shared/media/customer-file';
 
 /**
  * The parts of a Messenger Platform webhook the connector reads. Everything
@@ -61,6 +62,35 @@ export const photoUrls = (attachments: readonly unknown[]): string[] =>
       return photo.success && photo.data.payload.sticker_id === undefined
         ? [photo.data.payload.url]
         : [];
+    })
+    .slice(0, MAX_PHOTOS_PER_MESSAGE);
+
+const fileSchema = z.object({
+  type: z.literal('file'),
+  payload: z.object({ url: z.string().url() }),
+});
+
+/** Messenger sends no file name; it is the last part of the signed URL's path. */
+const nameInUrl = (url: string): string => {
+  const segment = new URL(url).pathname.split('/').pop() ?? '';
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+/** PDF files only; other kinds stay unsupported. */
+export const pdfFiles = (
+  attachments: readonly unknown[],
+): { url: string; name: string }[] =>
+  attachments
+    .flatMap((raw) => {
+      const file = fileSchema.safeParse(raw);
+      if (!file.success) return [];
+      const { url } = file.data.payload;
+      const name = nameInUrl(url);
+      return isPdfName(name) ? [{ url, name: safeFileName(name) }] : [];
     })
     .slice(0, MAX_PHOTOS_PER_MESSAGE);
 

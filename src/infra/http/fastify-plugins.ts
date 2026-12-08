@@ -35,5 +35,10 @@ export async function registerHttpPlugins(
   await app.register(fastifyStatic, {
     root: LOCAL_UPLOAD_ROOT,
     prefix: `${LOCAL_UPLOAD_URL_PREFIX}/`,
+    // Customer files are downloaded, never shown inside the browser.
+    setHeaders: (response, path) => {
+      if (/[\\/](line|channel)[\\/]files[\\/]/.test(path))
+        response.setHeader('Content-Disposition', 'attachment');
+    },
   });
 }

@@ -9,6 +9,7 @@ import { Queue } from 'bullmq';
 import { z } from 'zod';
 import { RateLimitService } from '../../../usage/rate-limit/rate-limit.service';
 import type { LineWebhookEvent } from '../dto/line';
+import { isPdfName } from '../../../../shared/media/customer-file';
 import { CHAT_EVENTS_QUEUE } from '../../../conversation/queue/chat-events.queue';
 import {
   LINE_EVENT_JOB,
@@ -71,6 +72,14 @@ const message = z.discriminatedUnion('type', [
     .passthrough(),
   z
     .object({
+      type: z.literal('file'),
+      id: z.string().min(1),
+      fileName: z.string().min(1),
+      fileSize: z.number().int().nonnegative(),
+    })
+    .passthrough(),
+  z
+    .object({
       type: z.literal('sticker'),
       id: z.string().min(1),
       packageId: z.string().min(1),
@@ -102,7 +111,10 @@ const bodySchema = z.object({
 });
 const eventTypeSchema = z.object({ type: z.string().min(1) });
 const messageTypeSchema = z.object({
-  message: z.object({ type: z.string().min(1) }),
+  message: z.object({
+    type: z.string().min(1),
+    fileName: z.string().optional(),
+  }),
 });
 
 /** Receives authenticated LINE payloads, validates and dispatches durable jobs.
@@ -162,8 +174,12 @@ export class LineWebhookAdapter {
         if (!['message', 'postback', 'follow', 'unfollow'].includes(type))
           continue;
         if (type === 'message') {
-          const messageType = messageTypeSchema.parse(input).message.type;
-          if (!['text', 'image', 'sticker'].includes(messageType)) continue;
+          const { type: messageType, fileName } =
+            messageTypeSchema.parse(input).message;
+          // Of all files only PDFs are kept, for staff to download.
+          const pdf = messageType === 'file' && isPdfName(fileName ?? '');
+          if (!pdf && !['text', 'image', 'sticker'].includes(messageType))
+            continue;
         }
         events.push(eventSchema.parse(input));
       }

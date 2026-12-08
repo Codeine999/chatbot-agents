@@ -142,15 +142,19 @@ export class FileStorageService {
    * What an API response should carry for a stored reference: the public URL,
    * a freshly signed URL for a private file, or the value unchanged when it is
    * not a reference this service owns (an external URL, for example).
+   * `downloadName` asks for a download instead of an inline view.
    */
-  async url(reference: string | null | undefined): Promise<string | null> {
+  async url(
+    reference: string | null | undefined,
+    downloadName?: string,
+  ): Promise<string | null> {
     if (!reference) return null;
 
     const located = this.locate(reference);
     if (!located) return reference;
 
     try {
-      return await located.adapter.url(located.location);
+      return await located.adapter.url(located.location, downloadName);
     } catch (error) {
       throw this.toClientError('sign', error);
     }

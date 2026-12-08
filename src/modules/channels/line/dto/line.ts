@@ -43,6 +43,12 @@ export type LineMessage =
           };
     }
   | {
+      type: 'file';
+      id: string;
+      fileName: string;
+      fileSize: number;
+    }
+  | {
       type: 'sticker';
       id: string;
       packageId: string;

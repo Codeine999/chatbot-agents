@@ -10,6 +10,7 @@ import { ChatEventsQueueModule } from '../../conversation/queue/chat-events-queu
 import { ChannelConnectorRegistry } from './channel-connector.registry';
 import { ChannelEventsProcessor } from './channel-events.processor';
 import { ChannelImageArchiveService } from './channel-image-archive.service';
+import { ChannelFileArchiveService } from './channel-file-archive.service';
 import { ChannelStoreHandoff } from './channel-handoff.handler';
 import { ChannelInboundService } from './channel-inbound.service';
 import { ChannelIngressService } from './channel-ingress.service';
@@ -40,6 +41,7 @@ import { ChannelInboxService } from './inbox/channel-inbox.service';
     ChannelConnectorRegistry,
     ChannelOutboundService,
     ChannelImageArchiveService,
+    ChannelFileArchiveService,
     ChannelStoreAdapter,
     ChannelInboundService,
     ChannelIngressService,

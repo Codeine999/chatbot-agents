@@ -39,6 +39,7 @@ enum LineChatMessageType {
   IMAGE    @map("image")
   STICKER  @map("sticker")
   POSTBACK @map("postback")
+  FILE     @map("file")
 }
 
 enum AiProviderScope {
@@ -366,6 +367,9 @@ model LineChatHistory {
   stickerId           String?
   stickerResourceType String?
   mediaUrl            String?
+  /// FILE messages only. `mediaUrl` holds the stored copy.
+  fileName            String?
+  fileSize            Int?
   postbackData        String?
   rawEvent            Json?
   sentStatus          String              @default("received")

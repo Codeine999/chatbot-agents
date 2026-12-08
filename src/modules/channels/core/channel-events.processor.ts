@@ -101,8 +101,10 @@ export class ChannelEventsProcessor {
       await this.bans.addStrike(userId, 'hourly limit exceeded');
       return false;
     }
-    // As on LINE, only text is checked: photos alone would read as repeats.
-    if (!message.unsupported && !(message.images?.length && !message.text)) {
+    // As on LINE, only text is checked: attachments alone would read as repeats.
+    const attachmentOnly =
+      !message.text && Boolean(message.images?.length || message.files?.length);
+    if (!message.unsupported && !attachmentOnly) {
       const check = await this.spam.check(userId, message.text);
       if (check.spam) {
         await this.bans.addStrike(userId, check.reason ?? 'spam');

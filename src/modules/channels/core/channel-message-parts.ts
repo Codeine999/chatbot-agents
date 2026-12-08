@@ -1,4 +1,8 @@
-import type { InboundImage, InboundMessage } from './channel-connector';
+import type {
+  InboundFile,
+  InboundImage,
+  InboundMessage,
+} from './channel-connector';
 
 /** One stored `channelMessages` row of a platform message. */
 export type InboundPart = Readonly<{
@@ -6,32 +10,41 @@ export type InboundPart = Readonly<{
   text: string;
   unsupported?: boolean;
   image?: InboundImage;
+  file?: InboundFile;
 }>;
 
 /**
- * As on LINE, every photo is its own stored message. All parts stay in the one
- * queue job of their platform message and run in turn, so an album never
+ * As on LINE, every photo and file is its own stored message. All parts stay in
+ * the one queue job of their platform message and run in turn, so an album never
  * competes with itself for the room lock, and the abuse limits count it once.
  *
- * Photos come first: they send nothing, so a reply the platform keeps refusing
- * cannot stop them from being stored. The text (or unsupported notice) keeps
- * the platform id; without one the first photo does. A redelivery produces the
- * same ids.
+ * Attachments come first: they send nothing, so a reply the platform keeps
+ * refusing cannot stop them from being stored. The text (or unsupported notice)
+ * keeps the platform id; without one the first attachment does. A redelivery
+ * produces the same ids.
  */
 export function messageParts(message: InboundMessage): InboundPart[] {
-  const { externalMessageId, text, unsupported, images = [] } = message;
-  const hasBody = Boolean(text || unsupported) || !images.length;
-  const photos: InboundPart[] = images.map((image, index) => {
+  const {
+    externalMessageId,
+    text,
+    unsupported,
+    images = [],
+    files = [],
+  } = message;
+  const attachments = [
+    ...images.map((image) => ({ image })),
+    ...files.map((file) => ({ file })),
+  ];
+  const hasBody = Boolean(text || unsupported) || !attachments.length;
+  const parts: InboundPart[] = attachments.map((attachment, index) => {
     const position = hasBody ? index + 1 : index;
     return {
       externalMessageId: position
         ? `${externalMessageId}#${position}`
         : externalMessageId,
       text: '',
-      image,
+      ...attachment,
     };
   });
-  return hasBody
-    ? [...photos, { externalMessageId, text, unsupported }]
-    : photos;
+  return hasBody ? [...parts, { externalMessageId, text, unsupported }] : parts;
 }

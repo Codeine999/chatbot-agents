@@ -316,15 +316,17 @@ export class ChannelInboxService {
    * dashboard gets a URL it can open. A file that cannot be signed is shown as
    * missing rather than failing the whole page.
    */
-  private withMediaUrls<T extends { mediaUrl: string | null }>(
-    messages: T[],
-  ): Promise<T[]> {
+  private withMediaUrls<
+    T extends { mediaUrl: string | null; fileName?: string | null },
+  >(messages: T[]): Promise<T[]> {
     return Promise.all(
       messages.map(async (message) => {
         if (!message.mediaUrl) return message;
-        const mediaUrl = await this.storage
-          .url(message.mediaUrl)
-          .catch(() => null);
+        // A file is linked as a download under its own name.
+        const signed = message.fileName
+          ? this.storage.url(message.mediaUrl, message.fileName)
+          : this.storage.url(message.mediaUrl);
+        const mediaUrl = await signed.catch(() => null);
         return { ...message, mediaUrl };
       }),
     );
@@ -656,6 +658,8 @@ export class ChannelInboxService {
       messageType: row.messageType,
       text: row.text,
       mediaUrl: row.mediaUrl,
+      fileName: row.fileName,
+      fileSize: row.fileSize,
       sentStatus: sentStatus(row),
       metadata: row.metadata,
       createdAt: row.createdAt,

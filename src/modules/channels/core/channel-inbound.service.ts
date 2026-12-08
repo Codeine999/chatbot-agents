@@ -12,6 +12,7 @@ import {
   ChannelStoreAdapter,
 } from './channel-store.adapter';
 import { ChannelImageArchiveService } from './channel-image-archive.service';
+import { ChannelFileArchiveService } from './channel-file-archive.service';
 import { messageParts, type InboundPart } from './channel-message-parts';
 import { sanitizeText } from './channel-text';
 import { ROOM_STATUS } from '../../../shared/inbox/room-status';
@@ -27,6 +28,13 @@ export class ChannelRoomBusyError extends Error {
 const MAX_TEXT = 2000;
 const UNSUPPORTED_REPLY: ChatResponse = {
   text: 'ขออภัย ตอนนี้ระบบตอบได้เฉพาะข้อความตัวอักษร รบกวนพิมพ์คำถามเป็นข้อความนะคะ',
+  source: 'SYSTEM',
+  contextPolicy: 'EXCLUDE',
+};
+
+/** A file is for staff: stored, and the bot stays silent. */
+const NO_REPLY: ChatResponse = {
+  text: '',
   source: 'SYSTEM',
   contextPolicy: 'EXCLUDE',
 };
@@ -65,6 +73,7 @@ export class ChannelInboundService {
     private readonly store: ChannelStoreAdapter,
     private readonly connectors: ChannelConnectorRegistry,
     private readonly images: ChannelImageArchiveService,
+    private readonly files: ChannelFileArchiveService,
   ) {}
 
   /** The customer's row; created on first contact. Never trusts a payload company. */
@@ -180,13 +189,15 @@ export class ChannelInboundService {
     { contactId }: InboundContact,
     part: InboundPart,
   ): Promise<void> {
-    const { image, unsupported, externalMessageId } = part;
+    const { image, file, unsupported, externalMessageId } = part;
     // What the room preview and chat context call this message.
     const text = image
       ? '[image]'
-      : unsupported
-        ? '[attachment]'
-        : sanitizeText(part.text).slice(0, MAX_TEXT);
+      : file
+        ? '[file]'
+        : unsupported
+          ? '[attachment]'
+          : sanitizeText(part.text).slice(0, MAX_TEXT);
     if (!text) return;
 
     const { id: conversationId, handoffPending } = await this.conversation(
@@ -235,11 +246,14 @@ export class ChannelInboundService {
                 sender: 'USER',
                 messageType: image
                   ? 'IMAGE'
-                  : unsupported
-                    ? 'UNSUPPORTED'
-                    : 'TEXT',
-                // As on LINE, a photo row has no text.
-                text: image ? null : text,
+                  : file
+                    ? 'FILE'
+                    : unsupported
+                      ? 'UNSUPPORTED'
+                      : 'TEXT',
+                // As on LINE, a photo or file row has no text.
+                text: image || file ? null : text,
+                fileName: file?.name,
                 externalMessageId,
                 status: 'PROCESSING',
                 createdAt: now,
@@ -273,6 +287,7 @@ export class ChannelInboundService {
       // In the background, and also while the pipeline is paused: the inbox
       // needs the photo whether or not the bot runs.
       if (image) this.images.fetchAndKeep(kind, messageId, image);
+      if (file) this.files.fetchAndKeep(kind, messageId, file);
 
       // Answered already: this resumes a delivery that has not finished.
       await this.processor.process(
@@ -284,7 +299,11 @@ export class ChannelInboundService {
           companyId,
           text,
           image: Boolean(image),
-          response: unsupported ? UNSUPPORTED_REPLY : undefined,
+          response: file
+            ? NO_REPLY
+            : unsupported
+              ? UNSUPPORTED_REPLY
+              : undefined,
           handoffPending,
         },
         this.store,

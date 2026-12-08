@@ -9,6 +9,9 @@ export type DownloadedImage = Readonly<{
   mediaType: ImageMediaType;
 }>;
 
+/** A customer PDF the platform still hosts; the URL is short-lived. */
+export type InboundFile = Readonly<{ url: string; name: string }>;
+
 /** One customer message, already authenticated and normalized by a connector. */
 export type InboundMessage = Readonly<{
   /** Platform account that received it (Facebook page id). */
@@ -24,6 +27,11 @@ export type InboundMessage = Readonly<{
    * inbox and hands it to staff without a model call, like a LINE photo.
    */
   images?: readonly InboundImage[];
+  /**
+   * PDF files sent in this message. The gateway keeps each one for staff to
+   * download; the bot neither reads nor answers them.
+   */
+  files?: readonly InboundFile[];
   /**
    * Content the chatbot cannot read yet (file, image, location). The gateway
    * answers with a fixed message and never calls the model.
@@ -104,6 +112,11 @@ export interface ChannelConnector {
    * `images`.
    */
   fetchImage?(image: InboundImage): Promise<DownloadedImage>;
+  /**
+   * The bytes of one of `InboundMessage.files`, at most
+   * MAX_CUSTOMER_FILE_BYTES. Required of a connector that sets `files`.
+   */
+  fetchFile?(file: InboundFile): Promise<Buffer>;
   /**
    * The customer's name and picture, or null when the platform will not say
    * (missing permission, deleted user, network). Never throws: a profile is

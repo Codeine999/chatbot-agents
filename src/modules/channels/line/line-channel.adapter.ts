@@ -13,9 +13,15 @@ import { LINE_EVENT_MAX_AGE_MS } from './worker/line-events.queue';
 import { LineAdminService } from './admin/line-admin.service';
 import { LineDeliveryService } from './delivery/line-delivery.service';
 import { UserSessionService } from '../../session/user-session.service';
-import { isUniqueConstraint, toChatMessage } from './line-message.mapper';
+import {
+  isUniqueConstraint,
+  toChatMessage,
+  type IncomingLineChatMessage,
+} from './line-message.mapper';
 import { findOrCreateLineMember } from './line-member.repository';
 import { LineImageArchiveService } from './media/line-image-archive.service';
+import { LineFileArchiveService } from './media/line-file-archive.service';
+import { MAX_CUSTOMER_FILE_BYTES } from '../../../shared/media/customer-file';
 import { LineChatImportHook } from './chat-import/line-chat-import.hook';
 import { ROOM_STATUS } from '../../../shared/inbox/room-status';
 
@@ -44,6 +50,7 @@ export class LineChannelAdapter implements ChannelAdapter<
     private readonly richMenuReplies: RichMenuReplyCacheService,
     private readonly sessions: UserSessionService,
     private readonly images: LineImageArchiveService,
+    private readonly files: LineFileArchiveService,
     @Optional() private readonly chatImport?: LineChatImportHook,
   ) {}
 
@@ -122,15 +129,6 @@ export class LineChannelAdapter implements ChannelAdapter<
   ): ChatTurn | null {
     if (event.type !== 'message' && event.type !== 'postback') return null;
 
-    if (
-      event.type === 'message' &&
-      event.message.type !== 'text' &&
-      event.message.type !== 'image' &&
-      event.message.type !== 'sticker'
-    ) {
-      return null;
-    }
-
     if (!event.source?.userId) return null;
 
     // Carried into every AI call so the resulting AiUsageEvent points back at
@@ -190,7 +188,7 @@ export class LineChannelAdapter implements ChannelAdapter<
           ...thread,
         },
       };
-    } else {
+    } else if (event.message.type === 'sticker') {
       contextUserText = event.message.text?.trim() || '[sticker]';
       return {
         kind: 'sticker',
@@ -205,6 +203,8 @@ export class LineChannelAdapter implements ChannelAdapter<
         },
       };
     }
+    // A file is only kept for staff: the bot neither reads nor answers it.
+    return null;
   }
 
   async saveReply(
@@ -279,7 +279,10 @@ export class LineChannelAdapter implements ChannelAdapter<
         },
       });
 
-      if (existing) return this.savedEvent(existing);
+      if (existing) {
+        this.keepFile(chatMessage);
+        return this.savedEvent(existing);
+      }
     }
 
     const member = await findOrCreateLineMember(
@@ -291,7 +294,7 @@ export class LineChannelAdapter implements ChannelAdapter<
     const messageAt = new Date(event.timestamp || Date.now());
 
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const saved = await this.prisma.$transaction(async (tx) => {
         const conversation = await tx.lineConversation.upsert({
           where: {
             lineMemberId: member.id,
@@ -334,6 +337,8 @@ export class LineChannelAdapter implements ChannelAdapter<
             stickerId: chatMessage.stickerId,
             stickerResourceType: chatMessage.stickerResourceType,
             mediaUrl: chatMessage.mediaUrl,
+            fileName: chatMessage.fileName,
+            fileSize: chatMessage.fileSize,
             postbackData: chatMessage.postbackData,
             rawEvent: event,
             sentStatus: 'received',
@@ -356,6 +361,8 @@ export class LineChannelAdapter implements ChannelAdapter<
           handoffPending: conversation.status === WAITING_ADMIN,
         };
       });
+      this.keepFile(chatMessage);
+      return saved;
     } catch (error) {
       // Two workers can pass the read above concurrently. The unique index
       // is the final arbiter; return the committed row instead of retrying a
@@ -379,6 +386,20 @@ export class LineChannelAdapter implements ChannelAdapter<
       }
 
       throw error;
+    }
+  }
+
+  /**
+   * A file starts no turn, so its inbox copy is requested as soon as the row
+   * exists. Over the limit it is listed but never downloaded.
+   */
+  private keepFile(message: IncomingLineChatMessage): void {
+    if (
+      message.lineMessageId &&
+      message.fileSize !== undefined &&
+      message.fileSize <= MAX_CUSTOMER_FILE_BYTES
+    ) {
+      this.files.fetchAndKeep(message.lineMessageId);
     }
   }
 

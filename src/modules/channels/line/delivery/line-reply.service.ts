@@ -14,6 +14,11 @@ import { CompanyService } from '../../../admin/company/company.service';
 import { LineDeliveryError } from './line-delivery.error';
 import { LineCredentialService } from '../connection/line-credential.service';
 import { resolveImageMediaType } from '../../../../shared/media/image-media-type';
+import {
+  CUSTOMER_FILE_TIMEOUT_MS,
+  MAX_CUSTOMER_FILE_BYTES,
+} from '../../../../shared/media/customer-file';
+import { readCapped } from '../../../../shared/media/read-capped';
 
 export type LineProfile = {
   userId: string;
@@ -150,6 +155,24 @@ export class LineService {
       mediaType,
       data: bytes.toString('base64'),
     };
+  }
+
+  /** A customer's file, refused past MAX_CUSTOMER_FILE_BYTES. */
+  async getFileContent(messageId: string): Promise<Buffer> {
+    const response = await fetch(
+      `https://api-data.line.me/v2/bot/message/${encodeURIComponent(messageId)}/content`,
+      {
+        headers: { Authorization: `Bearer ${await this.getAccessToken()}` },
+        signal: AbortSignal.timeout(CUSTOMER_FILE_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new BadGatewayException(
+        `Failed to download LINE file status=${response.status}`,
+      );
+    }
+    return readCapped(response, MAX_CUSTOMER_FILE_BYTES, 'LINE file');
   }
 
   async replyText(replyToken: string, text: string): Promise<boolean> {
