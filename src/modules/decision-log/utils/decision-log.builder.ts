@@ -150,6 +150,11 @@ export function answerType(
     case 'CONTACT_ADMIN':
     case 'FALLBACK':
       return 'HANDOFF';
+    case 'CLARIFY':
+      // The fixed clarify text stays a rule; a model reply is its own type.
+      if (answer?.mode === 'CLARIFY') return 'CLARIFY';
+      if (answer?.mode === 'CLARIFY_HANDOFF') return 'HANDOFF';
+      return 'RULE';
     case 'DEFAULT':
       return 'SYSTEM';
     default:

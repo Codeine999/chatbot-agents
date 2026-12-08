@@ -39,9 +39,12 @@ export function resolveRetrievalQuery(
 
   // CLARIFY turns are kept in the existing three-turn context. A short reply
   // supplies the missing subject for the preceding question without new state.
+  // The model words each clarifying question differently, so the turn carries
+  // a flag; the fixed text still matches turns stored before the flag.
   if (
     lastAssistant?.role === 'assistant' &&
-    lastAssistant.text === CLARIFY_MESSAGE &&
+    (lastAssistant.clarifying === true ||
+      lastAssistant.text === CLARIFY_MESSAGE) &&
     lastUser &&
     FOLLOW_UP.test(lastUser.text) &&
     !FOLLOW_UP.test(input) &&

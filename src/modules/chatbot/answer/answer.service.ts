@@ -13,6 +13,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { KnowledgeRetrievalService } from '../../knowledge/knowledge-retrieval.service';
 import { toAiProviderMessages } from '../../ai/prompt/ai-provider-context';
 import {
+  CLARIFY_RULES,
   DEFAULT_FALLBACK_MESSAGE,
   DEFAULT_SYSTEM_PROMPT,
   GENERAL_RULES,
@@ -51,6 +52,13 @@ import {
 } from './grounded/grounded-response.schema';
 import { buildKnowledgeSystemInstruction } from './grounded/knowledge-instruction';
 import { DecisionTraceService } from '../../decision-log/decision-trace.service';
+import type { ConversationLine } from '../context/conversation-history.service';
+import {
+  CLARIFY_JSON_SCHEMA,
+  buildClarifyMessages,
+  parseClarifyOutput,
+  type ClarifyReply,
+} from './clarify/clarify-prompt';
 
 @Injectable()
 export class AiChatService {
@@ -173,6 +181,70 @@ export class AiChatService {
       setting.fallbackMessage,
       context,
     );
+  }
+
+  /**
+   * Asks what an unresolved reference ("อันนี้") meant, in the words of the
+   * conversation, or acknowledges a photo the waiting room already holds.
+   * Nothing was searched, so the reply carries no business fact.
+   *
+   * Null when no model answer is usable (budget, provider error, bad JSON):
+   * the caller sends the fixed clarify text instead. Credit and pending-usage
+   * errors are rethrown like every other billed call.
+   */
+  async askClarify(
+    message: string,
+    context: AiRequestContext & { history: readonly ConversationLine[] },
+  ): Promise<ClarifyReply | null> {
+    const setting = await this.getActiveAiSetting();
+    if (!(await this.aiBudgetService.tryConsume(context.userId))) {
+      this.decisionTrace?.note('answer', { clarify: 'AI_BUDGET_EXHAUSTED' });
+      return null;
+    }
+
+    const systemInstruction = composeAiAnswerPrompt({
+      // Skills may hold schedules or prices, which this turn must not state.
+      setting: { ...setting, skills: [] },
+      ragContext: [],
+      modeRules: CLARIFY_RULES,
+      // Only the flag: the other roomState fields are computed from the clock
+      // and would change the billing key between a turn and its retry.
+      dataSections: {
+        roomState: {
+          waitingForStaff: context.roomState?.waitingForStaff === true,
+        },
+      },
+    });
+
+    try {
+      const response = await this.usersAiProviderService.generate(
+        {
+          messages: buildClarifyMessages(context.history, message),
+          systemInstruction,
+          temperature: 0.3,
+          responseJsonSchema: CLARIFY_JSON_SCHEMA,
+          maxOutputTokens: AI_GENERATION_CONFIG.maxOutputTokens,
+          reasoningEffort: 'low',
+        },
+        context,
+      );
+      const parsed = parseClarifyOutput(response.text);
+      if (!parsed) {
+        this.decisionTrace?.note('answer', {
+          clarify:
+            response.finishReason === 'length'
+              ? 'TRUNCATED_OUTPUT'
+              : 'INVALID_OUTPUT',
+        });
+      }
+      return parsed;
+    } catch (error) {
+      rethrowPendingAiUsage(error);
+      rethrowInsufficientCredit(error);
+      this.logger.error('clarify generation failed', error as Error);
+      this.decisionTrace?.note('answer', { clarify: 'PROVIDER_ERROR' });
+      return null;
+    }
   }
 
   /** The particle the assistant keeps in canned replies, from the active setting. */

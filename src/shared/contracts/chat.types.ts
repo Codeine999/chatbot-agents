@@ -107,6 +107,13 @@ export type RouteDecision = {
   retrieval?: KnowledgeRetrievalResult;
   businessFallback?: boolean;
   fallbackReason?: RetrievalFallbackReason;
+  /**
+   * CONTACT_ADMIN came from the `contact.admin` knowledge row, not from the
+   * customer typing or tapping a request for staff. Such a match repeats on
+   * every message about the same problem, so a room that already waits gets
+   * the waiting notice at most once per cooldown.
+   */
+  handoffAnchor?: true;
   /** Set by RICH_MENU_REPLY: the tenant-authored answer to send verbatim. */
   richMenuReply?: { key: string; label: string; replyText: string };
   /**
@@ -138,6 +145,8 @@ export type ChatContextMessage = Readonly<{
   source: 'USER' | ChatResponseSource;
   createdAt: number;
   catalogRefs?: readonly CatalogRef[];
+  /** The assistant asked what an unresolved reference ("อันนี้") meant. */
+  clarifying?: true;
 }>;
 
 /** Where a turn came from. Absent means LINE, so existing callers are unchanged. */
@@ -170,6 +179,12 @@ export type ChatResponse = Readonly<{
   assistantAct?: AssistantAct;
   /** Only with act ASKED: the question put to the customer (redacted, short). */
   askedText?: string;
+  /**
+   * The reply asks what an unresolved reference ("อันนี้") meant. Kept in the
+   * chat context so the customer's short answer completes the earlier
+   * question at retrieval (resolveRetrievalQuery), whatever words were used.
+   */
+  clarifying?: true;
 }>;
 
 export type ChatRequest = LineAiUsageContext &

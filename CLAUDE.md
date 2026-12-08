@@ -46,9 +46,15 @@
 - Partial answer (`result.handoff`) → reply + `requestAdmin`, `INCLUDE`
 - Normal answer → `INCLUDE` (`KNOWLEDGE`/`AI` source)
 - CLEAR is used for menu / cancel / register / customer-initiated "contact admin"
+- `contact.admin` knowledge row (`handoffAnchor`) matching again in a room that is already `waiting_admin` → `repeatHandoff`: the first-handoff text is never repeated; `handoffWaiting` at most once per `HANDOFF_PING_COOLDOWN_SEC` (900s, from `TurnMeta.handoffNoticeAt`, set as soon as the anchor's `requestAdmin` returns `REQUESTED`), silent while an admin is active, `EXCLUDE`. A request the customer types or taps is still confirmed every time
+- `CLARIFY` → `clarifyResponse`: one LLM call (`AiChatService.askClarify`, `CLARIFY_RULES`, skills left out) over the room's last 8 DB messages (`ConversationHistoryService`: photos, admin replies; cut at the current message's row found by id from `turnId`, LIVE rows only, sent replies only, stops at a LINE registration reply; Redis context when none). JSON `{reply, asksCustomer, needsStaff}`:
+  - `needsStaff` (or a reply promising staff in an open room) → real `requestAdmin`: `REQUESTED` → `CLEAR` + `HANDOFF_NOTICE` (mode `CLARIFY_HANDOFF`), `ALREADY_WAITING` → `EXCLUDE`, `NO_ROOM` → fixed `CLARIFY_MESSAGE`
+  - a question → `INCLUDE` + `ASKED` + `clarifying: true` (the flag replaces the old text match in `resolveRetrievalQuery`); an acknowledgement → `EXCLUDE`
+  - budget/provider/JSON failure → fixed `CLARIFY_MESSAGE`
+  - nothing clock-derived may enter the prompt (roomState is sent as `{waitingForStaff}` only) or a retry gets a new billing key
 - `InsufficientCreditException` → `withoutCredit` returns `text:''` (no reply, no handoff)
 
-**LLM calls per turn (for cost estimates)**: DIRECT/menu/cancel/clarify/sticker template = 0 · greeting/opener = 1 · normal RAG = 1 · LOW→classifier→(grounded|general) = 2 · classifier requests re-search = 2 + 1 extra embedding · grounded answers `NOT_BUSINESS` → general = 2 · Product = 2–3 (PLAN, ANSWER, CRITICAL_REPAIR) · image = 1
+**LLM calls per turn (for cost estimates)**: DIRECT/menu/cancel/sticker template = 0 · clarify = 1 · greeting/opener = 1 · normal RAG = 1 · LOW→classifier→(grounded|general) = 2 · classifier requests re-search = 2 + 1 extra embedding · grounded answers `NOT_BUSINESS` → general = 2 · Product = 2–3 (PLAN, ANSWER, CRITICAL_REPAIR) · image = 1
 
 ### 4. Retrieval (legacy RAG)
 
@@ -132,6 +138,7 @@ Kinds: `LINE_AI_REPLY` scope `'*'` (shared by LINE + App, budgets not split yet)
 
 - One row per turn in `decisionLogs`, unique `(companyId, eventId)`. `DecisionTraceService` keeps state in AsyncLocalStorage; other services inject it as **`@Optional`** and call `note/route/retrieval/answer/llmCall/handoff` (outside a turn = no-op, **no I/O inside trace**)
 - Written in the `finally` of `trace.run` (`COMPLETED`, or `ERROR` + errorCode if the turn throws). A write failure is warned and swallowed. `ERROR` never overwrites `COMPLETED`
+- `answerType` `CLARIFY` = route CLARIFY answered by the model (mode `CLARIFY`); `CLARIFY_HANDOFF` → `HANDOFF`; the fixed text stays `RULE`
 - Adding a new answer branch → must call `decisionTrace.answer({ mode, fallbackReason? })`, otherwise it logs as `TEMPLATE`; a fallback with no reason = `UNREPORTED`. Registration turns store no inputText/responseText. `costThb` is not stored
 - No row for `ChatTurn.kind='response'` or turns without a `turnId`
 - Read via `GET /api/admin/decision-logs[/summary|/:id]` (roles dev/owner); purged every 6h per `DECISION_LOG_RETENTION_DAYS` (90)
@@ -180,6 +187,7 @@ Redis: `chat:session:{userId}` (TTL 30m sliding) · `chat:control:{userId}` (mut
 | Stale KB / cache | `answer-pattern-cache.service.ts` + admin knowledge services (`cache.changed()`) |
 | FAQ answer invented / frequent fallback | `chatbot/answer/answer.service.ts` (`generateFromKnowledge`), `chatbot/answer/grounded/knowledge-instruction.ts` (grounded prompt rules), `ai/prompt/ai-setting-prompt.composer.ts` |
 | Classifier / GENERAL | `chatbot/intent/ai-intent-classifier.service.ts`, `answerGeneral` |
+| Clarify wording / repeated handoff notice | `chatbot/answer/clarify/clarify-prompt.ts`, `chatbot/context/conversation-history.service.ts`, `ChatbotService.clarifyResponse` / `repeatHandoff`, `intent/utils/phatic-policy.ts` (`repeatHandoffNotice`) |
 | Wrong product answer / planner | `products/rag/product-retrieval.service.ts`, `products/search/product-search.service.ts`, `product-plan-policy.ts` |
 | Price/stock in prose | `products/rag/product-answer.policy.ts`, `product-answer.grounding.ts` |
 | Business fields / meta | `products/attributes/presets/*`, `search/catalog-fields.ts`, `attributes/utils/attribute-value.util.ts` |

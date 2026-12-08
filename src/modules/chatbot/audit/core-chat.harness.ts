@@ -37,6 +37,7 @@ import { StickerIntentService } from '../intent/sticker-intent.service';
 import { TurnMetaStore } from '../state/turn-meta.store';
 import type { DecisionTraceService } from '../../decision-log/decision-trace.service';
 import type { ChatResponse } from '../../../shared/contracts/chat.types';
+import type { ConversationHistoryService } from '../context/conversation-history.service';
 
 export type VectorRow = {
   id: string;
@@ -70,6 +71,8 @@ export type HarnessOptions = {
   budgetAllows?: boolean;
   /** Receives what a turn reports; absent means no trace, as in most audits. */
   decisionTrace?: DecisionTraceService;
+  /** The room's stored messages (DB); absent means none, as before. */
+  history?: Pick<ConversationHistoryService, 'recent'>;
 };
 
 export const pattern = (
@@ -351,6 +354,7 @@ export function buildHarness(options: HarnessOptions = {}) {
     config,
     options.decisionTrace,
     turnMeta,
+    options.history as ConversationHistoryService | undefined,
   );
 
   /**

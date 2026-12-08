@@ -13,6 +13,8 @@ const DASHBOARD_ORIGINS = [
   'https://keela-agent.online',
   'https://keela-grad.ecgoldtech.com',
   'https://keela-elegance.ecgoldtech.com',
+
+  'https://app.keela-agent.com'
 ];
 
 const isDashboardOrigin = (origin: string | undefined) =>
