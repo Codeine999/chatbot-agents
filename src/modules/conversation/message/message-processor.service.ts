@@ -41,9 +41,6 @@ export class MessageProcessorService {
     const thread = await adapter.saveIncomingEvent(event);
     if (!thread) return;
 
-    // Global stop: the message is already stored above; skip search, model and
-    // reply entirely. Only identifiers are logged, never the message text.
-    // Adapters may opt an event out (the App test chat keeps answering).
     if (
       !adapter.bypassesPipelinePause?.(event) &&
       (await this.pipelineSwitch.isPaused())

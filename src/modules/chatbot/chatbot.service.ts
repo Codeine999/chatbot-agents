@@ -129,7 +129,7 @@ export class ChatbotService {
     }
 
     this.logger.debug(
-      logBlock('Inbound', [
+      logBlock('Inbound Details', [
         `user=${userId}`,
         `conversation=${conversationId ?? '-'}`,
         `turn=${turnId ?? '-'}`,
@@ -182,15 +182,6 @@ export class ChatbotService {
       handoffPending: request.handoffPending,
     });
 
-    this.logger.debug(
-      logBlock('Route', [
-        `action=${decision.action}`,
-        `intent=${decision.intent}`,
-        `source=${decision.source}`,
-        `confidence=${decision.confidence}`,
-        `reason=${JSON.stringify(decision.reason ?? '')}`,
-      ]),
-    );
     this.decisionTrace?.route(decision);
     this.decisionTrace?.note('route', {
       action: decision.action,

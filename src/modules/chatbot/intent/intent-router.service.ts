@@ -106,7 +106,7 @@ export class IntentRouterService {
     // 2. Deterministic gates: decide now, or search (maybe with a rule label).
     const rule = this.ruleIntentService.detect(input);
     this.logger.debug(
-      logBlock('Rule', [
+      logBlock('Rule Detect', [
         `intent=${rule.intent}`,
         `confidence=${rule.confidence}`,
         `source=${rule.source}`,
