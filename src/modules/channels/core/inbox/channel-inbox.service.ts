@@ -137,7 +137,7 @@ export class ChannelInboxService {
     companyId: string,
     channel: StoredChannelKind,
     filter: InboxRoomFilter,
-    waiting: boolean,
+    waiting: boolean | undefined,
     after: { lastMessageAt: Date; id: string } | undefined,
     take: number,
   ) {

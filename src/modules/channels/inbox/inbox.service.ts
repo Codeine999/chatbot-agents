@@ -82,6 +82,8 @@ export class InboxService {
           .sort(sort)
           .slice(0, take);
       },
+      // One flat list by lastMessageAt: waiting_admin rooms are not pinned.
+      { waitingFirst: false },
     );
     return {
       items: await this.toItems(page.items),

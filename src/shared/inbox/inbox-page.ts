@@ -33,7 +33,7 @@ export const inboxConversationsQueryObject = z.object({
     blankToUndefined,
     z.string().trim().min(1).max(100).optional(),
   ),
-  /** Order inside each group; waiting rooms stay first either way. */
+  /** Order inside each group (waiting rooms first, except the merged inbox). */
   order: z.preprocess(
     blankToUndefined,
     z.enum(['newest', 'oldest']).optional(),
@@ -113,24 +113,29 @@ export function toInboxRoomCounts(
  * the asked status (`open` / `done`) when there is one.
  */
 export const roomStatusWhere = (
-  waiting: boolean,
+  waiting: boolean | undefined,
   status?: ListInboxConversationsQuery['status'],
-) => ({
-  status: waiting
-    ? ROOM_STATUS.WAITING_ADMIN
-    : status && status !== ROOM_STATUS.WAITING_ADMIN
-      ? status
-      : { not: ROOM_STATUS.WAITING_ADMIN },
-});
+) => {
+  // `undefined` = one flat list (no waiting group): only the asked status.
+  if (waiting === undefined) return status ? { status } : {};
+  return {
+    status: waiting
+      ? ROOM_STATUS.WAITING_ADMIN
+      : status && status !== ROOM_STATUS.WAITING_ADMIN
+        ? status
+        : { not: ROOM_STATUS.WAITING_ADMIN },
+  };
+};
 
 /** Position after the last room returned; `after` absent = start of the group. */
 type InboxCursor = Readonly<{
-  waiting: boolean;
+  /** Absent in a flat (not grouped by waiting) list. */
+  waiting?: boolean;
   after?: Readonly<{ lastMessageAt: Date; id: string }>;
 }>;
 
 const cursorSchema = z.object({
-  w: z.boolean(),
+  w: z.boolean().optional(),
   t: z.string().datetime().optional(),
   id: z.string().uuid().optional(),
 });
@@ -214,32 +219,39 @@ export function compareInboxRooms(order: InboxRoomOrder = 'newest') {
 
 /**
  * Pages rooms in inbox order: every room waiting for an admin first, then the
- * rest, each group newest first. `fetch` loads one group past the keyset; it
- * is asked for one extra row to learn whether more remain.
+ * rest, each group in `order`. With `waitingFirst: false` there is one flat
+ * list ordered only by `lastMessageAt` (`fetch` gets `waiting` undefined).
+ * `fetch` loads one group past the keyset; it is asked for one extra row to
+ * learn whether more remain.
  */
 export async function pageInboxRooms<
   T extends { id: string; lastMessageAt: Date },
 >(
   query: Pick<ListInboxConversationsQuery, 'limit' | 'cursor' | 'status'>,
   fetch: (
-    waiting: boolean,
+    waiting: boolean | undefined,
     after: InboxCursor['after'],
     take: number,
   ) => Promise<T[]>,
+  options: { waitingFirst?: boolean } = {},
 ): Promise<{ items: T[]; nextCursor: string | null }> {
   const limit = query.limit ?? INBOX_DEFAULT_PAGE_SIZE;
   const cursor = query.cursor ? decodeInboxCursor(query.cursor) : undefined;
-  const groups = [true, false].filter(
-    (waiting) =>
-      (query.status === undefined ||
-        waiting === (query.status === 'waiting_admin')) &&
-      // A cursor in the second group never goes back to the first.
-      (!cursor || cursor.waiting || !waiting),
-  );
+  const groups: (boolean | undefined)[] =
+    options.waitingFirst === false
+      ? [undefined]
+      : [true, false].filter(
+          (waiting) =>
+            (query.status === undefined ||
+              waiting === (query.status === 'waiting_admin')) &&
+            // A cursor in the second group never goes back to the first.
+            (!cursor || cursor.waiting || !waiting),
+        );
 
   const items: T[] = [];
   for (const waiting of groups) {
-    const after = cursor?.waiting === waiting ? cursor.after : undefined;
+    const after =
+      cursor && cursor.waiting === waiting ? cursor.after : undefined;
     const need = limit - items.length;
     const rows = await fetch(waiting, after, need + 1);
     if (rows.length > need) {

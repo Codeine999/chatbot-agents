@@ -93,7 +93,7 @@ export class LineWebhookService {
    */
   findInboxRooms(
     filter: InboxRoomFilter,
-    waiting: boolean,
+    waiting: boolean | undefined,
     after: { lastMessageAt: Date; id: string } | undefined,
     take: number,
   ) {
