@@ -1,7 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { ChannelMessageSender } from '../../../generated/prisma/client';
 import { FileStorageService } from '../../../infra/storage/file-storage.service';
 import { PrismaService } from '../../../prisma/prisma.service';
-import type { ChannelConnector, SendResult } from './channel-connector';
+import type {
+  ChannelConnector,
+  OutboundTarget,
+  SendResult,
+} from './channel-connector';
 import { ChannelConnectorRegistry } from './channel-connector.registry';
 
 /** A SENDING row whose worker died can be claimed again after this. */
@@ -80,6 +85,7 @@ export class ChannelOutboundService {
     const message = await this.prisma.channelMessage.findUniqueOrThrow({
       where: { id: messageId },
       select: {
+        sender: true,
         text: true,
         mediaUrl: true,
         conversation: { select: { channel: true } },
@@ -98,6 +104,7 @@ export class ChannelOutboundService {
   private async send(
     connector: ChannelConnector,
     message: {
+      sender: ChannelMessageSender;
       text: string | null;
       mediaUrl: string | null;
       contact: {
@@ -114,41 +121,75 @@ export class ChannelOutboundService {
     const text = message.text?.trim() ? message.text : null;
     if (!message.mediaUrl && !text) return failure('EMPTY');
 
-    const window = connector.limits.replyWindowSec;
-    if (
-      window &&
-      (!lastActiveAt || Date.now() - lastActiveAt.getTime() > window * 1000)
-    )
-      return failure('OUTSIDE_REPLY_WINDOW');
+    // Past the reply window only a message a person wrote may still go out,
+    // tagged, until the platform's human-agent window closes too.
+    const { replyWindowSec, humanAgentWindowSec } = connector.limits;
+    const age = lastActiveAt
+      ? Date.now() - lastActiveAt.getTime()
+      : Number.POSITIVE_INFINITY;
+    const mayTag =
+      message.sender === 'ADMIN' &&
+      humanAgentWindowSec !== undefined &&
+      age <= humanAgentWindowSec * 1000;
+    const outside = replyWindowSec !== undefined && age > replyWindowSec * 1000;
+    if (outside && !mayTag) return failure('OUTSIDE_REPLY_WINDOW');
 
-    if (message.mediaUrl)
-      return this.sendImage(connector, message.mediaUrl, {
-        accountId,
-        externalUserId,
-      });
+    let target: OutboundTarget = {
+      accountId,
+      externalUserId,
+      ...(outside ? { humanAgent: true } : {}),
+    };
+    // lastActiveAt is when we stored the customer's message, a little after
+    // they sent it: the platform may already count the window as closed.
+    const attempt = async (
+      sendTo: (to: OutboundTarget) => Promise<SendResult>,
+    ): Promise<SendResult> => {
+      const result = await sendTo(target);
+      if (
+        result.ok ||
+        result.code !== 'OUTSIDE_REPLY_WINDOW' ||
+        target.humanAgent ||
+        !mayTag
+      )
+        return result;
+      target = { ...target, humanAgent: true };
+      return sendTo(target);
+    };
+
+    const { mediaUrl } = message;
+    if (mediaUrl)
+      return attempt((to) => this.sendImage(connector, mediaUrl, to));
 
     if (!text) return failure('EMPTY');
     let last: SendResult = failure('EMPTY');
     for (const part of splitText(text, connector.limits.maxTextLength)) {
-      try {
-        last = await connector.send({ accountId, externalUserId }, part);
-      } catch (error) {
-        // Connectors should not throw; treat it as a network fault.
-        this.logger.warn(
-          `${connector.kind} send threw: ${error instanceof Error ? error.name : 'unknown'}`,
-        );
-        last = failure('SEND_ERROR', true);
-      }
+      last = await attempt((to) => this.sendText(connector, to, part));
       if (!last.ok) break;
     }
     return last;
+  }
+
+  private async sendText(
+    connector: ChannelConnector,
+    target: OutboundTarget,
+    text: string,
+  ): Promise<SendResult> {
+    try {
+      return await connector.send(target, text);
+    } catch (error) {
+      // Connectors should not throw; treat it as a network fault.
+      this.logger.warn(
+        `${connector.kind} send threw: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return failure('SEND_ERROR', true);
+    }
   }
 
   /** A stored admin photo; its URL is resolved on every attempt. */
   private async sendImage(
     connector: ChannelConnector,
     reference: string,
-    target: { accountId: string; externalUserId: string },
+    target: OutboundTarget,
   ): Promise<SendResult> {
     if (!connector.sendImage) return failure('IMAGE_NOT_SUPPORTED');
     let url: string | null;

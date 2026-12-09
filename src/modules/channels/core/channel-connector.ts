@@ -50,6 +50,11 @@ export type InboundMessage = Readonly<{
 export type OutboundTarget = Readonly<{
   accountId: string;
   externalUserId: string;
+  /**
+   * Sent by a person after `replyWindowSec`, within `humanAgentWindowSec`
+   * (Facebook: the HUMAN_AGENT message tag). Never set on a bot reply.
+   */
+  humanAgent?: boolean;
 }>;
 
 /** What a platform knows about a customer; every field is best effort. */
@@ -84,6 +89,11 @@ export interface ChannelConnector {
     maxTextLength: number;
     /** The platform refuses replies this long after the customer's last message. */
     replyWindowSec?: number;
+    /**
+     * A message a staff member wrote may still be sent this long after the
+     * customer's last message, marked `humanAgent` (Facebook: 7 days).
+     */
+    humanAgentWindowSec?: number;
   }>;
   /** False when the feature flag is off: webhooks answer 404. */
   readonly enabled: boolean;

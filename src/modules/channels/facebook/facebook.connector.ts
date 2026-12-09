@@ -42,12 +42,17 @@ const OUTSIDE_WINDOW_SUBCODE = 2018278;
  * request: by the channelKey in the webhook URL, or by page id for replies.
  * Webhook: X-Hub-Signature-256 over the raw body with the app secret. Replies:
  * Send API, `messaging_type: RESPONSE`, which Messenger accepts within 24 hours
- * of the customer's last message.
+ * of the customer's last message; after that, up to 7 days, only a staff
+ * member's message, sent as `MESSAGE_TAG` with the `HUMAN_AGENT` tag.
  */
 @Injectable()
 export class FacebookConnector implements ChannelConnector, OnModuleInit {
   readonly kind = 'FACEBOOK' as const;
-  readonly limits = { maxTextLength: 2000, replyWindowSec: 24 * 3600 };
+  readonly limits = {
+    maxTextLength: 2000,
+    replyWindowSec: 24 * 3600,
+    humanAgentWindowSec: 7 * 24 * 3600,
+  };
   /** Pages come from the database, so the webhook is always routable. */
   readonly enabled = true;
   private readonly logger = new Logger(FacebookConnector.name);
@@ -206,7 +211,10 @@ export class FacebookConnector implements ChannelConnector, OnModuleInit {
         },
         body: JSON.stringify({
           recipient: { id: target.externalUserId },
-          messaging_type: 'RESPONSE',
+          // Past 24 hours only a person may answer, with the HUMAN_AGENT tag.
+          ...(target.humanAgent
+            ? { messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT' }
+            : { messaging_type: 'RESPONSE' }),
           message,
         }),
         signal: AbortSignal.timeout(settings.sendTimeoutMs),
