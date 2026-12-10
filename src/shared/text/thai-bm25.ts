@@ -63,7 +63,6 @@ export const FUNCTION_WORDS: ReadonlySet<string> = new Set([
   'ไหร่',
   'เมื่อ',
   'มาก',
-  'เลย',
   'จัง',
   'แล้ว',
   'จะ',
