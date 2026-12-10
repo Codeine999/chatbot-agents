@@ -40,11 +40,13 @@ export class AppAbuseService {
 
   /** Runs on every request, before anything else touches the database. */
   async assertIpAllowed(ipHash: string): Promise<void> {
+    if (this.config.values.limitsOff) return;
     await this.assertNotBanned(`appip:${ipHash}`, { ipHash });
   }
 
   /** A wrong session token. Throws once the IP's failure budget is spent. */
   async recordInvalidAuth(ipHash: string): Promise<void> {
+    if (this.config.values.limitsOff) return;
     const result = await this.consume(
       `rl:app:authfail:${ipHash}`,
       APP_LIMITS.authFailuresPerIpPerMin,
@@ -54,6 +56,7 @@ export class AppAbuseService {
   }
 
   async assertSessionCreate(ipHash: string): Promise<void> {
+    if (this.config.values.limitsOff) return;
     const subject = { ipHash };
     const hourly = await this.consume(
       `rl:app:sess:ip:${ipHash}`,
@@ -80,6 +83,7 @@ export class AppAbuseService {
 
   async assertMessage(guest: AppGuestContext, text: string): Promise<void> {
     const c = this.config.values;
+    if (c.limitsOff) return;
     const subject = { ipHash: guest.ipHash, contactId: guest.contactId };
     const contactKey = `app:${guest.contactId}`;
 
@@ -136,6 +140,7 @@ export class AppAbuseService {
   }
 
   async assertRead(guest: AppGuestContext): Promise<void> {
+    if (this.config.values.limitsOff) return;
     const result = await this.consume(
       `rl:app:read:ip:${guest.ipHash}`,
       APP_LIMITS.readsPerIpPerMin,

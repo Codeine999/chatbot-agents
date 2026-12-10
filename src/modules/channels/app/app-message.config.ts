@@ -56,6 +56,8 @@ const settingsSchema = z.object({
   msgDailyPerIp: int(2000),
   /** 0 = no cap. The ceiling on what a distributed attack can spend per day. */
   msgDailyTotal: int(20000, 0),
+  /** Testing only: skip every App API rate limit, ban and spam check. */
+  limitsOff: flag,
 });
 
 export type AppMessageSettings = z.infer<typeof settingsSchema>;
@@ -72,6 +74,7 @@ const ENV_NAMES: Record<keyof AppMessageSettings, string> = {
   msgPerIpMin: 'APP_MSG_PER_IP_MIN',
   msgDailyPerIp: 'APP_MSG_DAILY_PER_IP',
   msgDailyTotal: 'APP_MSG_DAILY_TOTAL',
+  limitsOff: 'APP_LIMITS_OFF',
 };
 
 const MIN_SALT_LENGTH = 16;
