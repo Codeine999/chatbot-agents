@@ -18,4 +18,6 @@ export interface ParseMultipartOptions {
   maxFields?: number;
   notMultipartMessage?: string;
   invalidMultipartMessage?: string;
+  /** 413 message when a file is larger than `maxFileSize`. */
+  fileTooLargeMessage?: string;
 }

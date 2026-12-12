@@ -22,6 +22,7 @@ import {
   ADMIN_UPLOAD_FOLDER,
   ADMIN_UPLOAD_FOLDERS,
 } from './constants/admin-upload.constants';
+import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { UpdateAdminDto } from './dto/update-admin.dto';
 
 const ADMIN_PUBLIC_SELECT = {
@@ -187,6 +188,36 @@ export class AdminService {
     if (actor.role === 'owner' && role !== 'admin') {
       throw new ForbiddenException('Owners can assign the admin role only');
     }
+  }
+
+  /**
+   * Self-service only. A wrong current password is 400, not 401, so the
+   * dashboard does not read it as an expired session and log the admin out.
+   */
+  async changeOwnPassword(
+    adminId: string,
+    input: ChangePasswordDto,
+  ): Promise<{ changed: true }> {
+    const admin = await this.prisma.adminMember.findUnique({
+      where: { id: adminId },
+      select: { id: true, password: true },
+    });
+
+    if (!admin) {
+      throw new NotFoundException('Admin not found');
+    }
+
+    if (!(await bcrypt.compare(input.currentPassword, admin.password))) {
+      throw new BadRequestException('Current password is incorrect');
+    }
+
+    await this.prisma.adminMember.update({
+      where: { id: admin.id },
+      data: { password: await bcrypt.hash(input.newPassword, 12) },
+      select: { id: true },
+    });
+
+    return { changed: true };
   }
 
   async uploadProfileImage(adminId: string, request: FastifyRequest) {

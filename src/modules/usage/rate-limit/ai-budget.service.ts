@@ -13,6 +13,8 @@ export class AiBudgetService {
 
   private readonly globalLimitPerSec: number;
   private readonly userLimitPerHour: number;
+  /** Testing only: App API turns skip this budget (see APP_LIMITS_OFF). */
+  private readonly appLimitsOff: boolean;
 
   constructor(
     private readonly rateLimitService: RateLimitService,
@@ -24,10 +26,16 @@ export class AiBudgetService {
     this.userLimitPerHour = Number(
       configService.get('AI_USER_LIMIT_PER_HOUR') ?? 60,
     );
+    this.appLimitsOff =
+      String(configService.get('APP_LIMITS_OFF') ?? '') === 'true';
   }
 
   /** Returns true when the AI call may proceed. Consumes budget on success. */
   async tryConsume(userId?: string): Promise<boolean> {
+    // App API turns (userId `app:<contactId>`) skip the budget only when
+    // APP_LIMITS_OFF is on. LINE and Facebook keep their limits.
+    if (this.appLimitsOff && userId?.startsWith('app:')) return true;
+
     const global = await this.rateLimitService.consume(
       'rl:ai:global',
       this.globalLimitPerSec,

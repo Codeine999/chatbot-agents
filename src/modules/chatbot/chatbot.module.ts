@@ -6,12 +6,14 @@ import { RegisterValidator } from '../registration/utils/register.validator';
 import { ChatbotService } from './chatbot.service';
 import { RuleIntentService } from './intent/rule-intent.service';
 import { IntentRouterService } from './intent/intent-router.service';
-import { ReplyTemplateService } from './answer/answer-template.service';
-import { ChannelHandoffRegistry } from '../users/session/channel-handoff.registry';
-import { UserSessionService } from '../users/session/user-session.service';
+import { ReplyTemplateService } from '../../shared/templates/answer-template.service';
+import { ChannelHandoffRegistry } from '../session/channel-handoff.registry';
+import { UserSessionService } from '../session/user-session.service';
 import { AiModule } from './ai.module';
 import { NotificationModule } from '../admin/notification/notification.module';
 import { LoadContextService } from './context/load-context.service';
+import { ConversationHistoryService } from './context/conversation-history.service';
+import { TurnMetaStore } from './state/turn-meta.store';
 import { StickerIntentService } from './intent/sticker-intent.service';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service';
@@ -26,6 +28,8 @@ import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service'
     UserSessionService,
     ChannelHandoffRegistry,
     LoadContextService,
+    ConversationHistoryService,
+    TurnMetaStore,
     StickerIntentService,
     RichMenuReplyCacheService,
     RegistrationFlowService,
@@ -39,6 +43,7 @@ import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service'
     UserSessionService,
     ChannelHandoffRegistry,
     LoadContextService,
+    TurnMetaStore,
   ],
 })
 export class ChatbotModule {}

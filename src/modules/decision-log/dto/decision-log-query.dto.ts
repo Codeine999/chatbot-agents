@@ -1,12 +1,15 @@
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
-import { DECISION_ANSWER_TYPES } from '../types/decision-log.types';
+import {
+  DECISION_ANSWER_TYPES,
+  DECISION_CHANNELS,
+} from '../types/decision-log.types';
 
 /** Empty query-string values mean "not sent". */
-const blank = (value: unknown) =>
+export const blank = (value: unknown) =>
   value === null || value === '' ? undefined : value;
 
-const optional = <T extends z.ZodTypeAny>(schema: T) =>
+export const optional = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess(blank, schema.optional());
 
 /** `z.coerce.boolean()` reads "false" as true, so booleans are parsed explicitly. */
@@ -20,7 +23,7 @@ const queryBoolean = optional(
  * Parsed to a Date for the query, but the wire type stays a string: a `Date`
  * in a request DTO cannot be published in the OpenAPI document at boot.
  */
-const instant = z
+export const instant = z
   .string()
   .trim()
   .transform((value) => new Date(value))
@@ -57,6 +60,23 @@ export class DecisionLogSummaryQueryDto extends createZodDto(
     bucket: z.preprocess(
       blank,
       z.coerce.number().min(0.01).max(0.25).default(0.05),
+    ),
+  }),
+) {}
+
+/** The dev report: turns with how each one was decided, plus answer counts. */
+export class DecisionLogReportQueryDto extends createZodDto(
+  z.object({
+    from: optional(instant),
+    to: optional(instant),
+    channel: optional(z.enum(DECISION_CHANNELS)),
+    /** Narrows the rows only; the counts always cover both. */
+    isFallback: queryBoolean,
+    /** Rows strictly older than this row id (keyset pagination). */
+    cursor: optional(z.string().uuid()),
+    limit: z.preprocess(
+      blank,
+      z.coerce.number().int().min(1).max(100).default(20),
     ),
   }),
 ) {}

@@ -7,10 +7,10 @@ import {
 } from '@nestjs/common';
 import { AnswerPattern } from '../../../generated/prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { EmbeddingService } from '../../ai/embeding/embedding.service';
-import { AnswerPatternVectorRepository } from '../../ai/embeding/answer-pattern-vector.repository';
-import { buildAnswerPatternDocument } from '../../ai/embeding/answer-pattern-document';
-import { AnswerPatternCacheService } from '../../chatbot/knowledge/answer-pattern-cache.service';
+import { EmbeddingService } from '../../ai/embedding/embedding.service';
+import { AnswerPatternVectorRepository } from '../../ai/embedding/answer-pattern-vector.repository';
+import { buildAnswerPatternDocument } from '../../ai/embedding/answer-pattern-document';
+import { AnswerPatternCacheService } from '../../knowledge/answer-pattern-cache.service';
 import {
   CreateAdminAnswerPatternDto,
   UpdateAdminAnswerPatternDto,
@@ -48,7 +48,7 @@ export class AdminKnowledgePatternService {
   ): Promise<AnswerPattern> {
     const pattern = await this.createIndexed(input, adminMemberId);
 
-    await this.answerPatternCache.refresh();
+    await this.answerPatternCache.changed();
     return pattern;
   }
 
@@ -85,7 +85,7 @@ export class AdminKnowledgePatternService {
       }
     }
 
-    if (created.length) await this.answerPatternCache.refresh();
+    if (created.length) await this.answerPatternCache.changed();
     return { created, failed };
   }
 
@@ -132,7 +132,7 @@ export class AdminKnowledgePatternService {
       return pattern;
     });
 
-    await this.answerPatternCache.refresh();
+    await this.answerPatternCache.changed();
     return pattern;
   }
 
@@ -145,7 +145,7 @@ export class AdminKnowledgePatternService {
       throw new NotFoundException('Answer pattern not found');
     }
 
-    await this.answerPatternCache.refresh();
+    await this.answerPatternCache.changed();
     return { deleted: true };
   }
 

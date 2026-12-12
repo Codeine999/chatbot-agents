@@ -6,7 +6,7 @@
  *   npm run test:product-audit
  *   PRODUCT_AUDIT_FILTER='^(A|J0[1-3])' npm run test:product-audit
  *
- * Runs only through test/scripts/run-product-ecom-audit.mjs, which creates a
+ * Runs only through test/scripts/run-product-audit.mjs, which creates a
  * disposable PostgreSQL + Redis, applies every migration and seeds the store
  * through the real services (see product-ecom.fixture.ts). Without that
  * runner the suite is skipped, so the offline audit command stays free.
@@ -43,25 +43,26 @@ import { AiBudgetService } from '../../src/modules/usage/rate-limit/ai-budget.se
 import { AiProviderModule } from '../../src/modules/ai/ai-provider.module';
 import { AiProviderService } from '../../src/modules/ai/ai-provider.service';
 import { UsersAiProviderService } from '../../src/modules/ai/users-ai-provider.service';
-import { EmbeddingService } from '../../src/modules/ai/embeding/embedding.service';
+import { EmbeddingService } from '../../src/modules/ai/embedding/embedding.service';
 import { CreditServiceModule } from '../../src/modules/usage/credit-point/credit.module';
 import { AdminAiPricingModule } from '../../src/modules/admin/pricing/admin-ai-pricing.module';
 import { ChatbotModule } from '../../src/modules/chatbot/chatbot.module';
 import { ChatbotService } from '../../src/modules/chatbot/chatbot.service';
 import { IntentRouterService } from '../../src/modules/chatbot/intent/intent-router.service';
-import { UserSessionService } from '../../src/modules/users/session/user-session.service';
+import { UserSessionService } from '../../src/modules/session/user-session.service';
 import { LoadContextService } from '../../src/modules/chatbot/context/load-context.service';
 import { ProductSearchService } from '../../src/modules/products/search/product-search.service';
 import { DecisionTurnRecorder } from '../../src/modules/decision-log/decision-turn.recorder';
-import { MessageProcessorService } from '../../src/modules/events/message/message-processor.service';
+import { MessageProcessorService } from '../../src/modules/conversation/message/message-processor.service';
+import type { PipelineSwitchService } from '../../src/modules/conversation/message/pipeline-switch.service';
 import type {
   ChannelAdapter,
   ConversationThread,
-} from '../../src/modules/events/message/contracts/channel-adapter';
+} from '../../src/shared/contracts/channel-adapter';
 import type {
   ChatResponse,
   RouteDecision,
-} from '../../src/modules/chatbot/shared/types/chat.types';
+} from '../../src/shared/contracts/chat.types';
 import type {
   AiGenerateRequest,
   AiGenerateResponse,
@@ -75,12 +76,12 @@ import type {
 import {
   productAnswerDecision,
   renderProductAnswer,
-} from '../../src/modules/chatbot/knowledge/product/product-answer.policy';
+} from '../../src/modules/products/rag/product-answer.policy';
 import { OpenRouterProvider } from '../../src/ai-provider/providers/openrouter-ai.provider';
-import type { KnowledgeItem } from '../../src/modules/chatbot/shared/types/chat.types';
+import type { KnowledgeItem } from '../../src/shared/contracts/chat.types';
 import type { ProductWorkflow } from '../../src/modules/products/search/product-search.types';
-import { CLARIFY_MESSAGE } from '../../src/modules/chatbot/shared/knowledge-routing.constants';
-import { LOW_CONFIDENCE_CLASSIFIER_SYSTEM_INSTRUCTION } from '../../src/modules/chatbot/shared/prompt/low-confidence-classifier.prompt';
+import { CLARIFY_MESSAGE } from '../../src/shared/knowledge/knowledge-routing.constants';
+import { LOW_CONFIDENCE_CLASSIFIER_SYSTEM_INSTRUCTION } from '../../src/modules/chatbot/intent/low-confidence-classifier.prompt';
 import {
   CATALOG,
   FALLBACK_MESSAGE,
@@ -1831,7 +1832,7 @@ live(`live product e-commerce audit (${RUN})`, () => {
       process.env.DATABASE_URL !== DB_URL
     )
       throw new Error(
-        'Run through test/scripts/run-product-ecom-audit.mjs (disposable database required)',
+        'Run through test/scripts/run-product-audit.mjs (disposable database required)',
       );
     mkdirSync(OUT, { recursive: true });
 
@@ -1879,6 +1880,7 @@ live(`live product e-commerce audit (${RUN})`, () => {
       moduleRef.get(ChatbotService, { strict: false }),
       context,
       new DecisionTurnRecorder(),
+      { isPaused: () => Promise.resolve(false) } as PipelineSwitchService,
     );
 
     store = await seedFashionStore(moduleRef, MODEL, (line) => {
@@ -2139,6 +2141,7 @@ live(`live product e-commerce audit (${RUN})`, () => {
           pending.set(id, { reply, userText: turn.text, eventId });
           return Promise.resolve({ id });
         },
+        markNoReply: () => Promise.resolve(),
         // Acceptance by LINE: only now does the turn (with catalogRefs) enter context.
         deliver: async (id) => {
           const accepted = pending.get(id);

@@ -3,10 +3,13 @@ import { Prisma, UsageKind } from '../../../generated/prisma/client';
 import { CompanyService } from '../company/company.service';
 import {
   AdminAnalyticsRepository,
+  CHAT_ACTIVITY_CHANNELS,
+  type ChatActivityChannel,
   type CreditUsageRow,
   type FollowerRow,
 } from './admin-analytics.repository';
 import {
+  resolveAnalyticsQueryDefaults,
   toAnalyticsRange,
   type AnalyticsRange,
   type GetAdminAnalyticsQueryDto,
@@ -39,6 +42,14 @@ type CreditTotals = {
   totalTokens: number;
 };
 
+type ChatCounts = {
+  user: number;
+  ai: number;
+  admin: number;
+  system: number;
+  total: number;
+};
+
 type CreditAccumulator = {
   events: number;
   chargedCredit: Prisma.Decimal;
@@ -55,23 +66,66 @@ export class AdminAnalyticsService {
     private readonly companyService: CompanyService,
   ) {}
 
+  /**
+   * Each bucket keeps its top-level sender counts as the sum of all channels
+   * (what the dashboard charts), plus the same counts per channel.
+   */
   async getChatActivity(query: GetAdminAnalyticsQueryDto) {
     const range = toAnalyticsRange(query);
-    const series = await this.repository.chatActivity(range);
+    const rows = await this.repository.chatActivity(range);
+
+    const buckets = new Map<
+      string,
+      ChatCounts & { channels: Record<ChatActivityChannel, ChatCounts> }
+    >();
+    for (const row of rows) {
+      let bucket = buckets.get(row.timestamp);
+      if (!bucket) {
+        bucket = { ...this.emptyChatCounts(), channels: this.emptyChannels() };
+        buckets.set(row.timestamp, bucket);
+      }
+      // A bucket with no messages arrives once with channel = NULL.
+      if (!row.channel) continue;
+      this.addChatCounts(bucket.channels[row.channel], row);
+      this.addChatCounts(bucket, row);
+    }
+
+    const series = [...buckets].map(([timestamp, bucket]) => ({
+      timestamp,
+      ...bucket,
+    }));
+    const totals = {
+      ...this.emptyChatCounts(),
+      channels: this.emptyChannels(),
+    };
+    for (const bucket of series) {
+      this.addChatCounts(totals, bucket);
+      for (const channel of CHAT_ACTIVITY_CHANNELS)
+        this.addChatCounts(totals.channels[channel], bucket.channels[channel]);
+    }
 
     return {
       range: this.describeRange(query, range),
-      totals: series.reduce(
-        (totals, bucket) => ({
-          user: totals.user + bucket.user,
-          ai: totals.ai + bucket.ai,
-          admin: totals.admin + bucket.admin,
-          system: totals.system + bucket.system,
-          total: totals.total + bucket.total,
-        }),
-        { user: 0, ai: 0, admin: 0, system: 0, total: 0 },
-      ),
+      channels: CHAT_ACTIVITY_CHANNELS,
+      totals,
       series,
+    };
+  }
+
+  /**
+   * Messages per channel for today and for this month so far, in the reporting
+   * timezone. Same counting rules as the chat chart.
+   */
+  async getChannelMessageCounts(now = new Date()) {
+    const query = resolveAnalyticsQueryDefaults({ interval: 'day' }, now);
+    const chat = await this.getChatActivity(query);
+    return {
+      month: query.to.slice(0, 7),
+      date: query.to,
+      timezone: chat.range.timezone,
+      // The daily series ends on `query.to`, which is today.
+      today: chat.series.at(-1)?.channels ?? this.emptyChannels(),
+      thisMonth: chat.totals.channels,
     };
   }
 
@@ -209,6 +263,27 @@ export class AdminAnalyticsService {
       interval: range.interval,
       timezone: range.timeZone,
     };
+  }
+
+  private emptyChatCounts(): ChatCounts {
+    return { user: 0, ai: 0, admin: 0, system: 0, total: 0 };
+  }
+
+  private emptyChannels(): Record<ChatActivityChannel, ChatCounts> {
+    return Object.fromEntries(
+      CHAT_ACTIVITY_CHANNELS.map((channel) => [
+        channel,
+        this.emptyChatCounts(),
+      ]),
+    ) as Record<ChatActivityChannel, ChatCounts>;
+  }
+
+  private addChatCounts(target: ChatCounts, counts: ChatCounts): void {
+    target.user += counts.user;
+    target.ai += counts.ai;
+    target.admin += counts.admin;
+    target.system += counts.system;
+    target.total += counts.total;
   }
 
   private emptyAccumulator(): CreditAccumulator {

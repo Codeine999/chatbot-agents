@@ -10,22 +10,24 @@ import type {
 } from '../../../ai-provider/types/ai-provider.types';
 import { AiBudgetService } from '../../usage/rate-limit/ai-budget.service';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { KnowledgeRetrievalService } from '../knowledge/knowledge-retrieval.service';
-import { toAiProviderMessages } from '../context/ai-provider-context';
+import { KnowledgeRetrievalService } from '../../knowledge/knowledge-retrieval.service';
+import { toAiProviderMessages } from '../../ai/prompt/ai-provider-context';
 import {
+  CLARIFY_RULES,
   DEFAULT_FALLBACK_MESSAGE,
   DEFAULT_SYSTEM_PROMPT,
   GENERAL_RULES,
-  KNOWLEDGE_RULES,
-} from '../shared/prompt/ai-chat.constants';
-import { INSUFFICIENT_CONTEXT } from '../shared/knowledge-routing.constants';
+  PARTIAL_ANSWER_NOTE,
+  WAITING_ADMIN_GENERAL_RULES,
+} from '../../ai/prompt/ai-chat.constants';
+import { INSUFFICIENT_CONTEXT } from '../../../shared/knowledge/knowledge-routing.constants';
 import {
   AiAnswerResult,
   AiRequestContext,
   KnowledgeAnswerContext,
   KnowledgeItem,
-} from '../shared/types/chat.types';
-import { AiRuntimeSetting } from '../shared/types/ai-runtime.types';
+} from '../../../shared/contracts/chat.types';
+import { AiRuntimeSetting } from '../../ai/prompt/ai-runtime.types';
 import { logBlock, logSafeText } from '../../../utils/text.utils';
 import {
   isSafeImageAnalysis,
@@ -37,16 +39,26 @@ import {
   aiResponseStyleSchema,
   parseAiSkills,
 } from '../../ai/ai-setting/ai-setting-config';
-import { composeAiAnswerPrompt } from '../shared/prompt/ai-setting-prompt.composer';
-import { isUsableKnowledge } from '../knowledge/utils/knowledge-answer.policy';
-import { ProductAnswerService } from '../knowledge/product/product-answer.service';
+import { composeAiAnswerPrompt } from '../../ai/prompt/ai-setting-prompt.composer';
+import { isUsableKnowledge } from '../../knowledge/utils/knowledge-answer.policy';
+import { ProductAnswerService } from '../../products/rag/product-answer.service';
+import { isHandoffAnchor } from '../intent/utils/route-stages';
+import type { PoliteParticle } from '../../../shared/templates/answer-template.service';
 import { IMAGE_ANSWER_RULES } from './image/image-answer.rules';
 import {
   GROUNDED_JSON_SCHEMA,
   groundedResponseSchema,
   type GroundedResponse,
 } from './grounded/grounded-response.schema';
+import { buildKnowledgeSystemInstruction } from './grounded/knowledge-instruction';
 import { DecisionTraceService } from '../../decision-log/decision-trace.service';
+import type { ConversationLine } from '../context/conversation-history.service';
+import {
+  CLARIFY_JSON_SCHEMA,
+  buildClarifyMessages,
+  parseClarifyOutput,
+  type ClarifyReply,
+} from './clarify/clarify-prompt';
 
 @Injectable()
 export class AiChatService {
@@ -115,7 +127,11 @@ export class AiChatService {
 
     const setting = await this.getActiveAiSetting();
 
-    const usableItems = retrieval.selectedItems.filter(isUsableKnowledge);
+    // Handoff anchors only route; their text claims an action the system
+    // would not have taken, so the model must never see or paraphrase it.
+    const usableItems = retrieval.selectedItems.filter(
+      (item) => isUsableKnowledge(item) && !isHandoffAnchor(item),
+    );
     if (usableItems.length > 0) {
       return this.generateFromKnowledge(usableItems, message, setting, context);
     }
@@ -147,10 +163,16 @@ export class AiChatService {
       context.recentMessages ?? [],
       message,
     );
+    const waitingForStaff = context.roomState?.waitingForStaff === true;
     const systemInstruction = composeAiAnswerPrompt({
       setting,
       ragContext: [],
-      modeRules: GENERAL_RULES,
+      modeRules: waitingForStaff
+        ? `${GENERAL_RULES}\n\n${WAITING_ADMIN_GENERAL_RULES}`
+        : GENERAL_RULES,
+      ...(waitingForStaff
+        ? { dataSections: { roomState: context.roomState } }
+        : {}),
     });
 
     return this.generateText(
@@ -159,6 +181,75 @@ export class AiChatService {
       setting.fallbackMessage,
       context,
     );
+  }
+
+  /**
+   * Asks what an unresolved reference ("อันนี้") meant, in the words of the
+   * conversation, or acknowledges a photo the waiting room already holds.
+   * Nothing was searched, so the reply carries no business fact.
+   *
+   * Null when no model answer is usable (budget, provider error, bad JSON):
+   * the caller sends the fixed clarify text instead. Credit and pending-usage
+   * errors are rethrown like every other billed call.
+   */
+  async askClarify(
+    message: string,
+    context: AiRequestContext & { history: readonly ConversationLine[] },
+  ): Promise<ClarifyReply | null> {
+    const setting = await this.getActiveAiSetting();
+    if (!(await this.aiBudgetService.tryConsume(context.userId))) {
+      this.decisionTrace?.note('answer', { clarify: 'AI_BUDGET_EXHAUSTED' });
+      return null;
+    }
+
+    const systemInstruction = composeAiAnswerPrompt({
+      // Skills may hold schedules or prices, which this turn must not state.
+      setting: { ...setting, skills: [] },
+      ragContext: [],
+      modeRules: CLARIFY_RULES,
+      // Only the flag: the other roomState fields are computed from the clock
+      // and would change the billing key between a turn and its retry.
+      dataSections: {
+        roomState: {
+          waitingForStaff: context.roomState?.waitingForStaff === true,
+        },
+      },
+    });
+
+    try {
+      const response = await this.usersAiProviderService.generate(
+        {
+          messages: buildClarifyMessages(context.history, message),
+          systemInstruction,
+          temperature: 0.3,
+          responseJsonSchema: CLARIFY_JSON_SCHEMA,
+          maxOutputTokens: AI_GENERATION_CONFIG.maxOutputTokens,
+          reasoningEffort: 'low',
+        },
+        context,
+      );
+      const parsed = parseClarifyOutput(response.text);
+      if (!parsed) {
+        this.decisionTrace?.note('answer', {
+          clarify:
+            response.finishReason === 'length'
+              ? 'TRUNCATED_OUTPUT'
+              : 'INVALID_OUTPUT',
+        });
+      }
+      return parsed;
+    } catch (error) {
+      rethrowPendingAiUsage(error);
+      rethrowInsufficientCredit(error);
+      this.logger.error('clarify generation failed', error as Error);
+      this.decisionTrace?.note('answer', { clarify: 'PROVIDER_ERROR' });
+      return null;
+    }
+  }
+
+  /** The particle the assistant keeps in canned replies, from the active setting. */
+  async politeParticle(): Promise<PoliteParticle> {
+    return (await this.getActiveAiSetting()).responseStyle.politeParticle;
   }
 
   /** Return the configured fallback literally; never call an AI provider. */
@@ -310,6 +401,10 @@ export class AiChatService {
         context,
       );
       const text = response.text.trim();
+      if (response.finishReason === 'length')
+        this.logger.warn(
+          '[Answer] general answer hit the output token cap; the reply may be cut off',
+        );
       if (!text) this.fallback('EMPTY_GENERAL_ANSWER');
       else this.decisionTrace?.answer({ mode: 'GENERAL' });
       return text
@@ -329,15 +424,17 @@ export class AiChatService {
     items: KnowledgeItem[],
     message: string,
     setting: AiRuntimeSetting,
-    context: AiRequestContext,
+    context: KnowledgeAnswerContext,
   ): Promise<AiAnswerResult> {
+    const allowGeneralExit = context.allowGeneralExit === true;
     const messages = toAiProviderMessages(
       context.recentMessages ?? [],
       message,
     );
-    const systemInstruction = this.buildKnowledgeSystemInstruction({
+    const systemInstruction = buildKnowledgeSystemInstruction({
       setting,
       items,
+      allowGeneralExit,
     });
 
     this.logger.debug(
@@ -383,8 +480,28 @@ export class AiChatService {
       } catch {
         // Malformed output is not evidence of answerability.
       }
-      const selectedIds = new Set(
-        items.map((item) => `${item.source}:${item.id}`),
+      // A chance vector hit can route small talk here without the classifier.
+      // Only then may the model send it to general chat instead of staff.
+      if (parsed?.decision === 'NOT_BUSINESS' && allowGeneralExit) {
+        this.logger.debug(
+          logBlock('Answer', [
+            'mode=GROUNDED -> GENERAL (not a business question)',
+          ]),
+        );
+        this.decisionTrace?.note('answer', {
+          generalExit: true,
+          askedAbout: parsed.askedAbout ?? null,
+        });
+        const general = await this.answerGeneral(message, context);
+        return { ...general, general: true };
+      }
+
+      // Canonical `SOURCE:ID` for every reference the model may cite.
+      const refs = new Map<string, string>(
+        items.map((item) => [
+          `${item.source}:${item.id}`,
+          `${item.source}:${item.id}`,
+        ]),
       );
       // Some providers copy the bare `id` instead of `ref`. Accept it only
       // when it identifies exactly one selected item; never search the KB or
@@ -393,23 +510,34 @@ export class AiChatService {
         if (
           items.filter((candidate) => candidate.id === item.id).length === 1
         ) {
-          selectedIds.add(item.id);
+          refs.set(item.id, `${item.source}:${item.id}`);
         }
       }
+      // One mistyped citation must not discard an answer the rest supports:
+      // unknown IDs are dropped, and at least one known ID must remain.
+      const citedIds =
+        parsed?.decision === 'ANSWER'
+          ? [...new Set(parsed.evidenceIds.flatMap((id) => refs.get(id) ?? []))]
+          : [];
+
       if (
         parsed?.decision !== 'ANSWER' ||
         parsed.directlyAnswered !== true ||
-        !parsed.evidenceIds.every((id) => selectedIds.has(id)) ||
+        citedIds.length === 0 ||
         parsed.answer === INSUFFICIENT_CONTEXT
       ) {
         const reason = !parsed
-          ? 'INVALID_GROUNDED_OUTPUT'
-          : parsed.decision !== 'ANSWER' ||
-              parsed.answer === INSUFFICIENT_CONTEXT
-            ? INSUFFICIENT_CONTEXT
-            : parsed.directlyAnswered !== true
-              ? 'NOT_DIRECTLY_ANSWERED'
-              : 'INVALID_EVIDENCE_REFERENCE';
+          ? response.finishReason === 'length'
+            ? 'TRUNCATED_OUTPUT'
+            : 'INVALID_GROUNDED_OUTPUT'
+          : parsed.decision === 'NOT_BUSINESS'
+            ? 'NOT_BUSINESS_ON_BUSINESS_ROUTE'
+            : parsed.decision !== 'ANSWER' ||
+                parsed.answer === INSUFFICIENT_CONTEXT
+              ? INSUFFICIENT_CONTEXT
+              : parsed.directlyAnswered !== true
+                ? 'NOT_DIRECTLY_ANSWERED'
+                : 'INVALID_EVIDENCE_REFERENCE';
         this.decisionTrace?.answer({
           mode: 'FALLBACK',
           fallbackReason: reason,
@@ -431,16 +559,33 @@ export class AiChatService {
         };
       }
 
-      const text = parsed.answer.trim();
+      const unanswered = (parsed.unanswered ?? [])
+        .map((question) => question.trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      const dropped = parsed.evidenceIds.length - citedIds.length;
+      const partial = unanswered.length > 0;
+      const text = partial
+        ? `${parsed.answer.trim()}\n\n${PARTIAL_ANSWER_NOTE}`
+        : parsed.answer.trim();
       this.logger.debug(
-        logBlock('Answer', ['mode=GROUNDED reply', `length=${text.length}`]),
+        logBlock('Answer', [
+          `mode=${partial ? 'GROUNDED_PARTIAL' : 'GROUNDED'} reply`,
+          `length=${text.length}`,
+          dropped ? `droppedEvidenceIds=${dropped}` : null,
+        ]),
       );
       this.decisionTrace?.answer({
-        mode: 'GROUNDED',
-        evidenceIds: parsed.evidenceIds,
+        mode: partial ? 'GROUNDED_PARTIAL' : 'GROUNDED',
+        evidenceIds: citedIds,
         ...(parsed.askedAbout ? { askedAbout: parsed.askedAbout } : {}),
       });
-      return { text, isFallback: false };
+      if (dropped || partial)
+        this.decisionTrace?.note('answer', {
+          droppedEvidenceIds: dropped,
+          unanswered,
+        });
+      return { text, isFallback: false, ...(partial ? { handoff: true } : {}) };
     } catch (error) {
       rethrowPendingAiUsage(error);
       rethrowInsufficientCredit(error);
@@ -448,49 +593,5 @@ export class AiChatService {
       this.fallback('PROVIDER_ERROR');
       return { text: setting.fallbackMessage, isFallback: true };
     }
-  }
-
-  /** Build immutable grounded instructions from the retrieved DB context. */
-  private buildKnowledgeSystemInstruction(params: {
-    setting: AiRuntimeSetting;
-    items: KnowledgeItem[];
-  }): string {
-    return composeAiAnswerPrompt({
-      setting: params.setting,
-      ragContext: params.items,
-      modeRules: [
-        KNOWLEDGE_RULES,
-        `AnswerPattern เป็นคำตอบที่ผ่านการดูแล; MicroKnowledge เป็นข้อเท็จจริงที่นำมาประกอบกันได้ เรียบเรียงคำตอบให้เข้ากับคำถามของลูกค้าได้
-          ไม่จำเป็นต้องคัดลอกทั้งประโยค แต่ห้ามเพิ่มหรือเปลี่ยนข้อเท็จจริง และต้องคงเงื่อนไขหรือข้อจำกัดที่หลักฐานระบุไว้ 
-          ตอบประเด็นหลักก่อนและเว้นบรรทัดระหว่างประเด็นอย่างเป็นธรรมชาติ`,
-
-        `หลักฐานต้องระบุสิ่งที่ลูกค้าถามโดยตรง (มี ไม่มี ราคา เวลา หรือเงื่อนไขของสิ่งนั้น) จึงตอบได้ และเสริมทางเลือกที่หลักฐานระบุไว้ได้ 
-          ถ้าหลักฐานกล่าวถึงเพียงสิ่งอื่นที่ใกล้เคียงหรือใช้แทนกันได้ ให้ใช้ INSUFFICIENT_CONTEXT 
-          ห้ามตอบด้วยสิ่งทดแทน เช่น ถามว่าในห้องมีเครื่องชงกาแฟไหม แต่หลักฐานมีแค่กาต้มน้ำ`,
-
-        `คืน JSON เท่านั้น: 
-          {
-            "askedAbout": "สิ่งที่ลูกค้าถาม",
-            "directlyAnswered":true,
-            "decision":"ANSWER",
-            "answer":"คำตอบภาษาไทย",
-            "evidenceIds":["SOURCE:ID"]
-          } 
-            หรือ 
-          {
-            "askedAbout":"สิ่งที่ลูกค้าถาม",
-            "directlyAnswered":false,
-            "decision":"${INSUFFICIENT_CONTEXT}",
-            "answer":"",
-            "evidenceIds":[]
-          }`,
-        `askedAbout คือสิ่งที่ลูกค้าถามถึงจริง ๆ สั้น ๆ; directlyAnswered เป็น true 
-          เฉพาะเมื่อหลักฐานระบุ askedAbout เองโดยตรง ไม่ใช่สิ่งทดแทนหรือบริการอื่นที่ใกล้เคียง`,
-
-        `ใช้ ANSWER เฉพาะเมื่อ directlyAnswered เป็น true และข้อมูลที่อ้างใน evidenceIds รองรับคำตอบทุกข้อ
-         ให้คัดลอกค่า ref จากรายการใน ragContext ลง evidenceIds ตรงตัว (รวม source และเครื่องหมาย :) 
-         ห้ามสร้าง ID เอง หากข้อมูลขาดหรือขัดแย้งให้ใช้ INSUFFICIENT_CONTEXT`,
-      ].join('\n\n'),
-    });
   }
 }

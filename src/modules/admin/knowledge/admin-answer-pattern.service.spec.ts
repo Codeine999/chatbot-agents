@@ -1,8 +1,8 @@
 import { NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { EmbeddingService } from '../../ai/embeding/embedding.service';
-import { AnswerPatternCacheService } from '../../chatbot/knowledge/answer-pattern-cache.service';
-import { AnswerPatternVectorRepository } from '../../ai/embeding/answer-pattern-vector.repository';
+import { EmbeddingService } from '../../ai/embedding/embedding.service';
+import { AnswerPatternCacheService } from '../../knowledge/answer-pattern-cache.service';
+import { AnswerPatternVectorRepository } from '../../ai/embedding/answer-pattern-vector.repository';
 import { AdminAnswerPatternService } from './admin-knowledge-pattern.service';
 import { CreateAdminAnswerPatternDto } from './dto/admin-answer-pattern.dto';
 
@@ -52,8 +52,11 @@ function build() {
   const embeddingService = {
     embedDocument: jest.fn().mockResolvedValue(embedding),
   } as unknown as jest.Mocked<EmbeddingService>;
+  // Writes call changed() (reload + notify other instances); one mock stands for both.
+  const refresh = jest.fn().mockResolvedValue(undefined);
   const cache = {
-    refresh: jest.fn().mockResolvedValue(undefined),
+    refresh,
+    changed: refresh,
   } as unknown as jest.Mocked<AnswerPatternCacheService>;
 
   // The repository is real, not a stub: the vector write is raw SQL, and

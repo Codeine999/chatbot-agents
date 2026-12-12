@@ -8,7 +8,10 @@ import { GetAdminAnalyticsQueryDto } from './dto/get-admin-analytics-query.dto';
 export class AdminAnalyticsController {
   constructor(private readonly analyticsService: AdminAnalyticsService) {}
 
-  /** LINE messages per bucket: customer, AI answer, admin reply, fixed bot reply. */
+  /**
+   * LINE and Facebook messages per bucket: customer, AI answer, admin reply,
+   * fixed bot reply. Totals per bucket, and the same per channel.
+   */
   @Get('chat')
   getChatActivity(@Query() query: GetAdminAnalyticsQueryDto) {
     return this.analyticsService.getChatActivity(query);

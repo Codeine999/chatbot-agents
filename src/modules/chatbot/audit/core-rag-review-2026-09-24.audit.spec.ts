@@ -9,11 +9,11 @@ import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import type { AnswerPattern } from '../../../generated/prisma/client';
-import { EmbeddingService } from '../../ai/embeding/embedding.service';
+import { EmbeddingService } from '../../ai/embedding/embedding.service';
 import { PendingAiUsageError } from '../../usage/billing/pending-ai-usage.error';
 import { CreateAdminAnswerPatternDto } from '../../admin/knowledge/dto/admin-answer-pattern.dto';
-import { AnswerPatternCacheService } from '../knowledge/answer-pattern-cache.service';
-import { resolveRetrievalQuery } from '../knowledge/retrieval-query-planner.service';
+import { AnswerPatternCacheService } from '../../knowledge/answer-pattern-cache.service';
+import { resolveRetrievalQuery } from '../../knowledge/retrieval-query-planner.service';
 import { LoadContextService } from '../context/load-context.service';
 import { buildHarness, fakeRedis, pattern, vector } from './core-chat.harness';
 
@@ -124,7 +124,11 @@ describe('Current RAG review: routing and retrieval', () => {
         }),
     );
     const cache = new AnswerPatternCacheService(
-      { answerPattern: { findMany: read } } as unknown as PrismaService,
+      {
+        answerPattern: { findMany: read },
+        // refresh() now loads both lexical sources.
+        microKnowledge: { findMany: () => Promise.resolve([]) },
+      } as unknown as PrismaService,
       { get: () => undefined } as unknown as ConfigService,
     );
     const beforeWrite = cache.refresh();

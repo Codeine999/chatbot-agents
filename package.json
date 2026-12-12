@@ -17,9 +17,9 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
+    "test:products": "node --experimental-vm-modules node_modules/jest/bin/jest.js src/modules/products",
     "test:e2e": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json",
-    "test:commerce": "node test/scripts/run-commerce-tests.mjs",
-    "test:product-audit": "node --env-file=.env test/scripts/run-product-ecom-audit.mjs",
+    "test:product-audit": "node --env-file=.env test/scripts/run-product-audit.mjs",
     "test:live-eval": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-live.json --runInBand --forceExit",
     "prisma:generate": "bunx prisma generate",
     "gen:db": "prisma generate",
@@ -30,7 +30,8 @@
     "seed:credit-rate": "nest build && node dist/src/scripts/seed-credit-exchange-rate.js",
     "seed:ai-pricing": "nest build && node dist/src/scripts/seed-ai-pricing.js",
     "seed:setup": "nest build && node dist/src/scripts/seed-credit-exchange-rate.js && node dist/src/scripts/seed-ai-pricing.js",
-    "seed:demo-catalog": "nest build && node dist/src/scripts/seed-demo-catalog.js"
+    "seed:demo-catalog": "nest build && node dist/src/scripts/seed-demo-catalog.js",
+    "seed:mock-line-rooms": "nest build && node dist/src/scripts/seed-mock-line-rooms.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1139.0",
@@ -51,6 +52,7 @@
     "axios": "^1.16.1",
     "bcrypt": "^6.0.0",
     "bullmq": "^5.79.2",
+    "csv-parse": "^6",
     "fastify-raw-body": "^5.0.0",
     "ioredis": "^5.11.1",
     "nestjs-zod": "^5.4.0",
@@ -62,6 +64,7 @@
     "sharp": "^0.35.4",
     "socket.io": "^4.8.3",
     "swagger-themes": "^1.4.3",
+    "yauzl": "^3",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -75,6 +78,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^24.0.0",
     "@types/supertest": "^7.0.0",
+    "@types/yauzl": "^3.4.0",
     "eslint": "^9.18.0",
     "eslint-config-prettier": "^10.0.1",
     "eslint-plugin-prettier": "^5.2.2",

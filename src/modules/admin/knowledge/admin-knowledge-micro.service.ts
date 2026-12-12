@@ -6,15 +6,16 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MicroKnowledge } from '../../../generated/prisma/client';
+import { MicroKnowledge, Prisma } from '../../../generated/prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { buildMicroKnowledgeDocument } from '../../ai/embeding/micro-knowledge-document';
-import { EmbeddingService } from '../../ai/embeding/embedding.service';
-import { MicroKnowledgeVectorRepository } from '../../ai/embeding/micro-knowledge-vector.repository';
+import { buildMicroKnowledgeDocument } from '../../ai/embedding/micro-knowledge-document';
+import { EmbeddingService } from '../../ai/embedding/embedding.service';
+import { MicroKnowledgeVectorRepository } from '../../ai/embedding/micro-knowledge-vector.repository';
+import { AnswerPatternCacheService } from '../../knowledge/answer-pattern-cache.service';
 import {
   knowledgeScope,
   KnowledgeScope,
-} from '../../chatbot/knowledge/utils/knowledge-scope';
+} from '../../../shared/knowledge/knowledge-scope';
 import {
   CreateAdminMicroKnowledgeDto,
   UpdateAdminMicroKnowledgeDto,
@@ -30,6 +31,7 @@ export class AdminKnowledgeMicroService {
     private readonly embeddingService: EmbeddingService,
     private readonly vectors: MicroKnowledgeVectorRepository,
     config: ConfigService,
+    private readonly knowledgeCache: AnswerPatternCacheService,
   ) {
     this.scope = knowledgeScope(config);
   }
@@ -58,6 +60,16 @@ export class AdminKnowledgeMicroService {
     input: CreateAdminMicroKnowledgeDto,
     adminMemberId?: string,
   ): Promise<MicroKnowledge> {
+    const knowledge = await this.createIndexed(input, adminMemberId);
+    await this.knowledgeCache.changed();
+    return knowledge;
+  }
+
+  /** Writes the row and its vector; the caller refreshes the cache once. */
+  private async createIndexed(
+    input: CreateAdminMicroKnowledgeDto,
+    adminMemberId?: string,
+  ): Promise<MicroKnowledge> {
     const embedding = await this.embeddingService.embedDocument(
       buildMicroKnowledgeDocument(input),
       { adminMemberId },
@@ -65,7 +77,11 @@ export class AdminKnowledgeMicroService {
 
     return this.prisma.$transaction(async (tx) => {
       const knowledge = await tx.microKnowledge.create({
-        data: { ...input, tenantId: this.scope.tenantId },
+        data: {
+          ...input,
+          meta: this.metaColumn(input.meta),
+          tenantId: this.scope.tenantId,
+        },
       });
       await this.vectors.upsert(
         tx,
@@ -95,7 +111,7 @@ export class AdminKnowledgeMicroService {
     // Sequential on purpose: each item is a billed provider call.
     for (const [index, input] of inputs.entries()) {
       try {
-        created.push(await this.create(input, adminMemberId));
+        created.push(await this.createIndexed(input, adminMemberId));
       } catch (error) {
         this.logger.warn(
           `bulk micro knowledge ${index} failed: ${error instanceof Error ? error.name : 'unknown error'}`,
@@ -111,6 +127,7 @@ export class AdminKnowledgeMicroService {
       }
     }
 
+    if (created.length) await this.knowledgeCache.changed();
     return { created, failed };
   }
 
@@ -132,17 +149,24 @@ export class AdminKnowledgeMicroService {
       addKeywords !== undefined || removeKeywords !== undefined
         ? this.patchKeywords(existing.keywords, addKeywords, removeKeywords)
         : updates.keywords;
+    const { meta, ...fields } = updates;
     const data = {
-      ...updates,
+      ...fields,
+      ...(keywords !== undefined ? { keywords } : {}),
+      ...(meta !== undefined ? { meta: this.metaColumn(meta) } : {}),
+    };
+    const merged = {
+      ...existing,
+      ...fields,
+      ...(meta !== undefined ? { meta } : {}),
       ...(keywords !== undefined ? { keywords } : {}),
     };
-    const merged = { ...existing, ...data };
     const embedding = await this.embeddingService.embedDocument(
       buildMicroKnowledgeDocument(merged),
       { adminMemberId },
     );
 
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       const knowledge = await tx.microKnowledge.update({
         where: { id },
         data,
@@ -156,6 +180,16 @@ export class AdminKnowledgeMicroService {
       );
       return knowledge;
     });
+    await this.knowledgeCache.changed();
+    return updated;
+  }
+
+  /** Prisma wants an explicit marker for a JSON column set to null. */
+  private metaColumn(
+    meta: Prisma.InputJsonValue | null | undefined,
+  ): Prisma.InputJsonValue | typeof Prisma.DbNull | undefined {
+    if (meta === undefined) return undefined;
+    return meta === null ? Prisma.DbNull : meta;
   }
 
   async remove(id: string): Promise<{ deleted: true }> {
@@ -167,6 +201,7 @@ export class AdminKnowledgeMicroService {
       throw new NotFoundException('Micro knowledge not found');
     }
 
+    await this.knowledgeCache.changed();
     return { deleted: true };
   }
 

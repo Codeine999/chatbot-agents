@@ -1,5 +1,6 @@
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
+import { checkUpdate } from './knowledge-update.refine';
 
 const languageSchema = z.preprocess(
   (value) =>
@@ -41,7 +42,8 @@ export class CreateAdminAnswerPatternBulkDto extends createZodDto(
   z.array(createAnswerPatternSchema).min(1).max(MAX_BULK_ANSWER_PATTERNS),
 ) {}
 
-const updateAnswerPatternSchema = z
+/** Every field of a PATCH, all optional; the update DTO adds its checks. */
+export const answerPatternChanges = z
   .object({
     ...answerPatternFields,
     // Unlike creation, a PATCH must not supply the default language when it
@@ -52,27 +54,9 @@ const updateAnswerPatternSchema = z
     /** Removes matching values without replacing the current keyword list. */
     removeKeywords: answerPatternFields.keywords.optional(),
   })
-  .partial()
-  .superRefine((value, context) => {
-    if (Object.keys(value).length === 0) {
-      context.addIssue({
-        code: 'custom',
-        message: 'At least one field is required',
-      });
-    }
+  .partial();
 
-    if (
-      value.keywords !== undefined &&
-      (value.addKeywords !== undefined || value.removeKeywords !== undefined)
-    ) {
-      context.addIssue({
-        code: 'custom',
-        path: ['keywords'],
-        message:
-          'Use either keywords to replace the list, or addKeywords/removeKeywords to change individual values',
-      });
-    }
-  });
+const updateAnswerPatternSchema = answerPatternChanges.superRefine(checkUpdate);
 
 export class UpdateAdminAnswerPatternDto extends createZodDto(
   updateAnswerPatternSchema,

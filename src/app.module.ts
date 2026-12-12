@@ -1,12 +1,10 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { LineModule } from './modules/line/line.module';
+import { LineModule } from './modules/channels/line/line.module';
 import { RegistrationModule } from './modules/registration/registration.module';
-import { PipelineModule } from './modules/pipeline/pipeline.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { UsersModule } from './modules/users/users.module';
-import { PaymentsModule } from './modules/payments/payments.module';
 import { CreditServiceModule } from './modules/usage/credit-point/credit.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AppController } from './app.controller';
@@ -17,8 +15,14 @@ import { AbuseModule } from './modules/abuse/abuse.module';
 import { AuthModule } from './modules/admin/auth/auth.module';
 import { AiProviderModule } from './modules/ai/ai-provider.module';
 import { ProductsModule } from './modules/products/products.module';
-import { AppMessageModule } from './modules/app-message/app-message.module';
+import { AppMessageModule } from './modules/channels/app/app-message.module';
 import { DecisionLogModule } from './modules/decision-log/decision-log.module';
+import { UnansweredQuestionModule } from './modules/decision-log/review/unanswered-question.module';
+import { ChannelGatewayModule } from './modules/channels/core/channel-gateway.module';
+import { InboxModule } from './modules/channels/inbox/inbox.module';
+import { ChatEventsWorkerModule } from './modules/channels/chat-events-worker.module';
+import { FacebookModule } from './modules/channels/facebook/facebook.module';
+import { LineChatImportModule } from './modules/channels/line/chat-import/line-chat-import.module';
 
 @Module({
   imports: [
@@ -32,6 +36,7 @@ import { DecisionLogModule } from './modules/decision-log/decision-log.module';
     AuthModule,
     PrismaModule,
     DecisionLogModule,
+    UnansweredQuestionModule,
     AiProviderModule,
     ProductsModule,
 
@@ -47,20 +52,24 @@ import { DecisionLogModule } from './modules/decision-log/decision-log.module';
     }),
 
     LineModule,
+    LineChatImportModule,
 
     RegistrationModule,
 
-    PipelineModule,
-
     UsersModule,
-
-    PaymentsModule,
 
     CreditServiceModule,
 
     AdminModule,
 
     AppMessageModule,
+
+    // Channel gateway + connectors (each connector is one module import).
+    ChannelGatewayModule,
+    ChatEventsWorkerModule,
+    FacebookModule,
+    // Dashboard chat page: one room list over LINE + Facebook.
+    InboxModule,
   ],
   controllers: [AppController],
   providers: [AppService],

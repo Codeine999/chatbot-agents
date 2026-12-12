@@ -120,7 +120,10 @@ export class R2ObjectStorageAdapter implements ObjectStorageAdapter {
     );
   }
 
-  async url(location: StoredObjectLocation): Promise<string> {
+  async url(
+    location: StoredObjectLocation,
+    downloadName?: string,
+  ): Promise<string> {
     const settings = this.settings();
 
     if (location.visibility === 'public') {
@@ -132,6 +135,10 @@ export class R2ObjectStorageAdapter implements ObjectStorageAdapter {
       new GetObjectCommand({
         Bucket: settings.privateBucket,
         Key: location.key,
+        // Part of the signature, so it cannot be removed from the URL.
+        ...(downloadName
+          ? { ResponseContentDisposition: attachment(downloadName) }
+          : {}),
       }),
       { expiresIn: settings.signedUrlTtlSeconds },
     );
@@ -213,6 +220,16 @@ export class R2ObjectStorageAdapter implements ObjectStorageAdapter {
   private trimmed(name: string): string | undefined {
     return this.config.get<string>(name)?.trim() || undefined;
   }
+}
+
+/** RFC 6266: an ASCII fallback plus the real (possibly Thai) name. */
+function attachment(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const encoded = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
 function isNotFound(error: unknown): boolean {

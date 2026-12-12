@@ -3,7 +3,7 @@ import type {
   ChatResponse,
   KnowledgeItem,
   KnowledgeRetrievalResult,
-} from '../../chatbot/shared/types/chat.types';
+} from '../../../shared/contracts/chat.types';
 import type {
   DecisionAnswerType,
   DecisionCandidate,
@@ -132,6 +132,8 @@ export function answerType(
       const mode = retrieval?.product?.plan.mode;
       if (mode === 'GENERAL') return 'GENERAL';
       if (mode === 'PRODUCT' || mode === 'BOTH') return 'PRODUCT';
+      // Grounding handed a non-business message to general chat.
+      if (answer?.mode === 'GENERAL') return 'GENERAL';
       return knowledgeType(
         answer?.evidenceIds ??
           (retrieval?.selectedItems ?? []).map((item) => ref(item)),
@@ -148,6 +150,11 @@ export function answerType(
     case 'CONTACT_ADMIN':
     case 'FALLBACK':
       return 'HANDOFF';
+    case 'CLARIFY':
+      // The fixed clarify text stays a rule; a model reply is its own type.
+      if (answer?.mode === 'CLARIFY') return 'CLARIFY';
+      if (answer?.mode === 'CLARIFY_HANDOFF') return 'HANDOFF';
+      return 'RULE';
     case 'DEFAULT':
       return 'SYSTEM';
     default:

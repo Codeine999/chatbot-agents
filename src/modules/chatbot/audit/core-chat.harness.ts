@@ -13,26 +13,31 @@ import type { NotificationService } from '../../admin/notification/notification.
 import type { RegistrationFlowService } from '../../registration/registration-flow.service';
 import type { AiBudgetService } from '../../usage/rate-limit/ai-budget.service';
 import type { UsersAiProviderService } from '../../ai/users-ai-provider.service';
-import type { EmbeddingService } from '../../ai/embeding/embedding.service';
-import type { AnswerPatternVectorRepository } from '../../ai/embeding/answer-pattern-vector.repository';
-import type { MicroKnowledgeVectorRepository } from '../../ai/embeding/micro-knowledge-vector.repository';
-import type { AnswerPatternCacheService } from '../knowledge/answer-pattern-cache.service';
+import type { EmbeddingService } from '../../ai/embedding/embedding.service';
+import type { AnswerPatternVectorRepository } from '../../ai/embedding/answer-pattern-vector.repository';
+import type { MicroKnowledgeVectorRepository } from '../../ai/embedding/micro-knowledge-vector.repository';
+import type { AnswerPatternCacheService } from '../../knowledge/answer-pattern-cache.service';
 import type { RichMenuReplyCacheService } from '../menu/rich-menu-reply-cache.service';
-import type { KnowledgeRecord } from '../knowledge/answer-pattern.service';
+import type { KnowledgeRecord } from '../../knowledge/answer-pattern.service';
 
-import { AnswerPatternService } from '../knowledge/answer-pattern.service';
-import { MicroKnowledgeService } from '../knowledge/micro-knowledge.service';
-import { SemanticSearchService } from '../knowledge/semantic-search.service';
-import { KnowledgeRetrievalService } from '../knowledge/knowledge-retrieval.service';
+import { AnswerPatternService } from '../../knowledge/answer-pattern.service';
+import { MicroKnowledgeService } from '../../knowledge/micro-knowledge.service';
+import { SemanticSearchService } from '../../knowledge/semantic-search.service';
+import { KnowledgeRetrievalService } from '../../knowledge/knowledge-retrieval.service';
 import { RuleIntentService } from '../intent/rule-intent.service';
 import { AiIntentClassifierService } from '../intent/ai-intent-classifier.service';
 import { IntentRouterService } from '../intent/intent-router.service';
 import { AiChatService } from '../answer/answer.service';
 import { ChatbotService } from '../chatbot.service';
-import { UserSessionService } from '../../users/session/user-session.service';
-import { ChannelHandoffRegistry } from '../../users/session/channel-handoff.registry';
-import { ReplyTemplateService } from '../answer/answer-template.service';
+import { UserSessionService } from '../../session/user-session.service';
+import { ChannelHandoffRegistry } from '../../session/channel-handoff.registry';
+import { LineHandoffHandler } from '../../channels/line/handoff/line-handoff.handler';
+import { ReplyTemplateService } from '../../../shared/templates/answer-template.service';
 import { StickerIntentService } from '../intent/sticker-intent.service';
+import { TurnMetaStore } from '../state/turn-meta.store';
+import type { DecisionTraceService } from '../../decision-log/decision-trace.service';
+import type { ChatResponse } from '../../../shared/contracts/chat.types';
+import type { ConversationHistoryService } from '../context/conversation-history.service';
 
 export type VectorRow = {
   id: string;
@@ -64,6 +69,10 @@ export type HarnessOptions = {
   generations?: string[];
   aiSetting?: Record<string, unknown> | null;
   budgetAllows?: boolean;
+  /** Receives what a turn reports; absent means no trace, as in most audits. */
+  decisionTrace?: DecisionTraceService;
+  /** The room's stored messages (DB); absent means none, as before. */
+  history?: Pick<ConversationHistoryService, 'recent'>;
 };
 
 export const pattern = (
@@ -107,11 +116,40 @@ export const vector = (overrides: Partial<VectorRow> = {}): VectorRow => ({
   ...overrides,
 });
 
-/** Minimal Redis good enough for sessions, mute and context keys. */
+/** Minimal Redis good enough for sessions, mute, context and TurnMeta keys. */
 export function fakeRedis() {
   const store = new Map<string, string>();
+  const hashes = new Map<string, Record<string, string>>();
+  const multi = () => {
+    const ops: (() => void)[] = [];
+    const chain = {
+      hset: (key: string, fields: Record<string, string>) => {
+        ops.push(() => hashes.set(key, { ...hashes.get(key), ...fields }));
+        return chain;
+      },
+      hdel: (key: string, field: string) => {
+        ops.push(() => {
+          const hash = { ...hashes.get(key) };
+          delete hash[field];
+          hashes.set(key, hash);
+        });
+        return chain;
+      },
+      expire: () => chain,
+      exec: () => {
+        ops.forEach((op) => op());
+        return Promise.resolve([[null, 1]]);
+      },
+    };
+    return chain;
+  };
   return {
     store,
+    hashes,
+    multi,
+    hgetall: jest.fn((key: string) =>
+      Promise.resolve({ ...hashes.get(key) } as Record<string, string>),
+    ),
     get: jest.fn((key: string) => Promise.resolve(store.get(key) ?? null)),
     getex: jest.fn((key: string) => Promise.resolve(store.get(key) ?? null)),
     set: jest.fn((key: string, value: string) => {
@@ -120,6 +158,7 @@ export function fakeRedis() {
     }),
     del: jest.fn((key: string) => {
       store.delete(key);
+      hashes.delete(key);
       return Promise.resolve(1);
     }),
     lrange: jest.fn(() => Promise.resolve([] as string[])),
@@ -231,8 +270,10 @@ export function buildHarness(options: HarnessOptions = {}) {
   // --- real services --------------------------------------------------------
   const answerPatterns = new AnswerPatternService(prisma, config);
   const cacheGetAll = jest.fn(() => cached ?? []);
+  // null = no fresh snapshot, so lexical search reads the (mocked) database.
   const patternCache = {
     getAll: cacheGetAll,
+    snapshot: () => null,
   } as unknown as AnswerPatternCacheService;
   const microKnowledge = new MicroKnowledgeService(
     prisma,
@@ -276,18 +317,21 @@ export function buildHarness(options: HarnessOptions = {}) {
     retrieval,
     classifier,
     menuCache,
+    undefined,
+    config,
   );
   const aiChat = new AiChatService(prisma, retrieval, budget, provider, config);
 
   const redis = fakeRedis();
   const notifyAdminRequired = jest.fn(() => Promise.resolve(undefined));
-  const sessions = new UserSessionService(
-    redis as never,
-    config,
-    { notifyAdminRequired } as unknown as NotificationService,
+  const handoffs = new ChannelHandoffRegistry();
+  const sessions = new UserSessionService(redis as never, config, handoffs);
+  new LineHandoffHandler(
+    handoffs,
     prisma,
-    new ChannelHandoffRegistry(),
-  );
+    { notifyAdminRequired } as unknown as NotificationService,
+    sessions,
+  ).onModuleInit();
 
   const registrationStart = jest.fn(() => Promise.resolve('เริ่มสมัคร'));
   const registrationHandle = jest.fn(() => Promise.resolve('กรอกต่อ'));
@@ -295,6 +339,9 @@ export function buildHarness(options: HarnessOptions = {}) {
     start: registrationStart,
     handle: registrationHandle,
   } as unknown as RegistrationFlowService;
+
+  // Defaults to on unless the test sets PHATIC_FAST_PATH_ENABLED=false.
+  const turnMeta = new TurnMetaStore(redis as never, config);
 
   const chatbot = new ChatbotService(
     router,
@@ -305,7 +352,23 @@ export function buildHarness(options: HarnessOptions = {}) {
     new StickerIntentService(),
     menuCache,
     config,
+    options.decisionTrace,
+    turnMeta,
+    options.history as ConversationHistoryService | undefined,
   );
+
+  /**
+   * What delivery finalization does once a reply is accepted: remember what
+   * the assistant did. An empty reply is never delivered, so nothing is kept.
+   */
+  const deliver = async (conversationId: string, response: ChatResponse) => {
+    if (!response.text || !response.assistantAct) return;
+    await turnMeta.markAssistant(
+      conversationId,
+      response.assistantAct,
+      response.askedText,
+    );
+  };
 
   /** System instruction of the nth (default: last) generation call. */
   const systemInstruction = (index = -1): string => {
@@ -328,6 +391,8 @@ export function buildHarness(options: HarnessOptions = {}) {
   return {
     chatbot,
     router,
+    turnMeta,
+    deliver,
     retrieval,
     aiChat,
     sessions,

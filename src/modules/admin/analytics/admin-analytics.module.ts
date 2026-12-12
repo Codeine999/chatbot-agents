@@ -9,5 +9,6 @@ import { AdminAnalyticsService } from './admin-analytics.service';
   imports: [PrismaModule, CompanyModule],
   controllers: [AdminAnalyticsController],
   providers: [AdminAnalyticsService, AdminAnalyticsRepository],
+  exports: [AdminAnalyticsService],
 })
 export class AdminAnalyticsModule {}
