@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  DEFAULT_AI_MAX_OUTPUT_TOKENS,
+  defaultAiMaxOutputTokens,
   DEFAULT_AI_REQUEST_TIMEOUT_MS,
 } from '../utils/ai-provider.constants';
 import {
@@ -80,7 +80,7 @@ export class AnthropicAiProvider implements AiProviderAdapter {
           // reasoningEffort is ignored: extended thinking needs a budget of at
           // least 1024 tokens and cannot be combined with temperature.
           temperature: request.temperature,
-          max_tokens: request.maxOutputTokens ?? DEFAULT_AI_MAX_OUTPUT_TOKENS,
+          max_tokens: request.maxOutputTokens ?? defaultAiMaxOutputTokens(),
         }),
         signal: AbortSignal.timeout(
           Number(

@@ -12,7 +12,7 @@ import type {
   ChatCompletionMessageParam,
 } from 'openai/resources/chat/completions';
 import {
-  DEFAULT_AI_MAX_OUTPUT_TOKENS,
+  defaultAiMaxOutputTokens,
   DEFAULT_AI_REQUEST_TIMEOUT_MS,
 } from '../utils/ai-provider.constants';
 import {
@@ -114,7 +114,7 @@ export class OpenRouterProvider implements AiProviderAdapter {
         model: request.model,
         messages,
         ...this.temperatureParam(request.model, request.temperature),
-        max_tokens: request.maxOutputTokens ?? DEFAULT_AI_MAX_OUTPUT_TOKENS,
+        max_tokens: request.maxOutputTokens ?? defaultAiMaxOutputTokens(),
         stream: false as const,
         ...this.reasoningParam(request.reasoningEffort),
         ...(request.responseJsonSchema

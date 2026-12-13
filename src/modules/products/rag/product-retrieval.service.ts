@@ -6,7 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { z } from 'zod';
-import { DEFAULT_AI_MAX_OUTPUT_TOKENS } from '../../../ai-provider/utils/ai-provider.constants';
+import { defaultAiMaxOutputTokens } from '../../../ai-provider/utils/ai-provider.constants';
 import { CommerceFeatureService } from '../../commerce/commerce-feature.service';
 import { CommerceScopeService } from '../../commerce/commerce-scope.service';
 import { CommerceTurnService } from './commerce-turn.service';
@@ -301,7 +301,7 @@ export class ProductRetrievalService {
                 ),
                 responseJsonSchema: z.toJSONSchema(plannerSchemaFor(slots)),
                 temperature: 0.1,
-                maxOutputTokens: DEFAULT_AI_MAX_OUTPUT_TOKENS,
+                maxOutputTokens: defaultAiMaxOutputTokens(),
                 reasoningEffort: 'low',
               },
               context,

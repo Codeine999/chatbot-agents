@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  DEFAULT_AI_MAX_OUTPUT_TOKENS,
+  defaultAiMaxOutputTokens,
   DEFAULT_AI_REQUEST_TIMEOUT_MS,
 } from '../utils/ai-provider.constants';
 import {
@@ -86,7 +86,7 @@ export class OpenAiProvider implements AiProviderAdapter {
           // Keep billing on the standard tier represented by AiModelPricing.
           service_tier: 'default',
           max_output_tokens:
-            request.maxOutputTokens ?? DEFAULT_AI_MAX_OUTPUT_TOKENS,
+            request.maxOutputTokens ?? defaultAiMaxOutputTokens(),
         }),
         signal: AbortSignal.timeout(
           Number(

@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  DEFAULT_AI_MAX_OUTPUT_TOKENS,
+  defaultAiMaxOutputTokens,
   DEFAULT_AI_REQUEST_TIMEOUT_MS,
 } from '../utils/ai-provider.constants';
 import {
@@ -86,7 +86,7 @@ export class GeminiAiProvider implements AiProviderAdapter {
               }
             : {}),
           maxOutputTokens:
-            request.maxOutputTokens ?? DEFAULT_AI_MAX_OUTPUT_TOKENS,
+            request.maxOutputTokens ?? defaultAiMaxOutputTokens(),
           httpOptions: {
             timeout: Number(
               this.configService.get<string>('GEMINI_REQUEST_TIMEOUT_MS') ??

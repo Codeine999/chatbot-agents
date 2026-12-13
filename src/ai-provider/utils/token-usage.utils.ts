@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { DEFAULT_AI_MAX_OUTPUT_TOKENS } from './ai-provider.constants';
+import { defaultAiMaxOutputTokens } from './ai-provider.constants';
 import {
   AiGenerateRequest,
   AiTokenUsage,
@@ -84,7 +84,7 @@ export function estimateMaxTokenUsage(
     cacheWriteTokens: 0,
     outputTokens: Math.max(
       0,
-      Math.ceil(request.maxOutputTokens ?? DEFAULT_AI_MAX_OUTPUT_TOKENS),
+      Math.ceil(request.maxOutputTokens ?? defaultAiMaxOutputTokens()),
     ),
   };
 }
