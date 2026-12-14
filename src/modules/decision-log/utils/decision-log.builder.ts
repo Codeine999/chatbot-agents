@@ -134,6 +134,8 @@ export function answerType(
       if (mode === 'PRODUCT' || mode === 'BOTH') return 'PRODUCT';
       // Grounding handed a non-business message to general chat.
       if (answer?.mode === 'GENERAL') return 'GENERAL';
+      // Grounded ask-back (NEED_INFO / guide-only promoted) is tracked as CLARIFY.
+      if (answer?.mode === 'CLARIFY') return 'CLARIFY';
       return knowledgeType(
         answer?.evidenceIds ??
           (retrieval?.selectedItems ?? []).map((item) => ref(item)),

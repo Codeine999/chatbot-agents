@@ -20,7 +20,11 @@ import {
   PARTIAL_ANSWER_NOTE,
   WAITING_ADMIN_GENERAL_RULES,
 } from '../../ai/prompt/ai-chat.constants';
-import { INSUFFICIENT_CONTEXT } from '../../../shared/knowledge/knowledge-routing.constants';
+import {
+  INSUFFICIENT_CONTEXT,
+  isAskGuide,
+  NEED_INFO_INTENT_KEY,
+} from '../../../shared/knowledge/knowledge-routing.constants';
 import {
   AiAnswerResult,
   AiRequestContext,
@@ -46,8 +50,11 @@ import { isHandoffAnchor } from '../intent/utils/route-stages';
 import type { PoliteParticle } from '../../../shared/templates/answer-template.service';
 import { IMAGE_ANSWER_RULES } from './image/image-answer.rules';
 import {
+  ASK_BACK_GROUNDED_JSON_SCHEMA,
+  askBackGroundedResponseSchema,
   GROUNDED_JSON_SCHEMA,
   groundedResponseSchema,
+  type AskBackGroundedResponse,
   type GroundedResponse,
 } from './grounded/grounded-response.schema';
 import { buildKnowledgeSystemInstruction } from './grounded/knowledge-instruction';
@@ -59,6 +66,12 @@ import {
   parseClarifyOutput,
   type ClarifyReply,
 } from './clarify/clarify-prompt';
+import { AnswerPatternCacheService } from '../../knowledge/answer-pattern-cache.service';
+import {
+  parseAskBackMode,
+  resolveAskBackMode,
+  type AskBackMode,
+} from '../ask-back/ask-back-mode';
 
 @Injectable()
 export class AiChatService {
@@ -73,8 +86,33 @@ export class AiChatService {
     config: ConfigService,
     @Optional() private readonly productAnswers?: ProductAnswerService,
     @Optional() private readonly decisionTrace?: DecisionTraceService,
+    @Optional() private readonly patternCache?: AnswerPatternCacheService,
   ) {
     this.tenantId = aiSettingTenantId(config);
+  }
+
+  /**
+   * Lazily resolves the active runtime AiSetting and effective Ask-Back mode
+   * once per turn. The mode comes only from `aiSettings.askBackMode`; the
+   * guide-row check is skipped when the company has it `'off'`.
+   */
+  async resolveTurnAskBack(): Promise<{
+    setting?: AiRuntimeSetting;
+    mode: AskBackMode;
+  }> {
+    const setting = await this.getActiveAiSetting();
+    const companyMode = setting.askBackMode ?? 'off';
+    if (companyMode === 'off') return { setting, mode: 'off' };
+    const hasNeedInfoGuide = this.patternCache
+      ? await this.patternCache.hasIntentKey(NEED_INFO_INTENT_KEY)
+      : false;
+    return {
+      setting,
+      mode: resolveAskBackMode({
+        companyMode,
+        hasNeedInfoGuide,
+      }),
+    };
   }
 
   async answerKnowledge(
@@ -125,15 +163,26 @@ export class AiChatService {
       }
     }
 
-    const setting = await this.getActiveAiSetting();
+    const { setting, askBackMode } =
+      await this.resolveKnowledgeSetting(context);
 
     // Handoff anchors only route; their text claims an action the system
     // would not have taken, so the model must never see or paraphrase it.
+    // Ask-back guides are not facts; with ask-back off nothing may use them.
     const usableItems = retrieval.selectedItems.filter(
-      (item) => isUsableKnowledge(item) && !isHandoffAnchor(item),
+      (item) =>
+        isUsableKnowledge(item) &&
+        !isHandoffAnchor(item) &&
+        (askBackMode !== 'off' || !isAskGuide(item)),
     );
     if (usableItems.length > 0) {
-      return this.generateFromKnowledge(usableItems, message, setting, context);
+      return this.generateFromKnowledge(
+        usableItems,
+        message,
+        setting,
+        context,
+        askBackMode,
+      );
     }
 
     this.logger.debug(
@@ -322,6 +371,28 @@ export class AiChatService {
 
   // --- private helpers ------------------------------------------------------
 
+  private async resolveKnowledgeSetting(
+    context: KnowledgeAnswerContext,
+  ): Promise<{ setting: AiRuntimeSetting; askBackMode: AskBackMode }> {
+    if (context.runtimeSetting && context.askBackMode !== undefined) {
+      return {
+        setting: context.runtimeSetting,
+        askBackMode: context.askBackMode,
+      };
+    }
+    if (context.askBackMode !== undefined) {
+      return {
+        setting: await this.getActiveAiSetting(),
+        askBackMode: context.askBackMode ?? 'off',
+      };
+    }
+    const resolved = await this.resolveTurnAskBack();
+    return {
+      setting: resolved.setting ?? (await this.getActiveAiSetting()),
+      askBackMode: resolved.mode,
+    };
+  }
+
   private fallback(reason: string): void {
     this.decisionTrace?.answer({ mode: 'FALLBACK', fallbackReason: reason });
   }
@@ -340,6 +411,7 @@ export class AiChatService {
           responseStyle: true,
           promptVersion: true,
           fallbackMessage: true,
+          askBackMode: true,
         },
       });
 
@@ -360,6 +432,7 @@ export class AiChatService {
         promptVersion: setting?.promptVersion ?? 1,
         fallbackMessage:
           setting?.fallbackMessage?.trim() || DEFAULT_FALLBACK_MESSAGE,
+        askBackMode: parseAskBackMode(setting?.askBackMode),
       };
     } catch (error) {
       rethrowPendingAiUsage(error);
@@ -373,6 +446,7 @@ export class AiChatService {
         responseStyle: parseAiResponseStyle(undefined),
         promptVersion: 1,
         fallbackMessage: DEFAULT_FALLBACK_MESSAGE,
+        askBackMode: 'off',
       };
     }
   }
@@ -425,8 +499,10 @@ export class AiChatService {
     message: string,
     setting: AiRuntimeSetting,
     context: KnowledgeAnswerContext,
+    askBackMode: AskBackMode = 'off',
   ): Promise<AiAnswerResult> {
     const allowGeneralExit = context.allowGeneralExit === true;
+    const askBackEnabled = askBackMode !== 'off';
     const messages = toAiProviderMessages(
       context.recentMessages ?? [],
       message,
@@ -435,6 +511,7 @@ export class AiChatService {
       setting,
       items,
       allowGeneralExit,
+      ...(askBackEnabled ? { askBackEnabled: true } : {}),
     });
 
     this.logger.debug(
@@ -463,20 +540,23 @@ export class AiChatService {
           messages,
           systemInstruction,
           temperature: 0.2,
-          responseJsonSchema: GROUNDED_JSON_SCHEMA,
+          responseJsonSchema: askBackEnabled
+            ? ASK_BACK_GROUNDED_JSON_SCHEMA
+            : GROUNDED_JSON_SCHEMA,
           maxOutputTokens: AI_GENERATION_CONFIG.maxOutputTokens,
           reasoningEffort: 'medium',
         },
         context,
       );
       const raw = response.text.trim();
-      let parsed: GroundedResponse | undefined;
+      let parsed: GroundedResponse | AskBackGroundedResponse | undefined;
       try {
-        parsed = groundedResponseSchema.parse(
-          JSON.parse(
-            raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''),
-          ),
+        const json: unknown = JSON.parse(
+          raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''),
         );
+        parsed = askBackEnabled
+          ? askBackGroundedResponseSchema.parse(json)
+          : groundedResponseSchema.parse(json);
       } catch {
         // Malformed output is not evidence of answerability.
       }
@@ -513,6 +593,37 @@ export class AiChatService {
           refs.set(item.id, `${item.source}:${item.id}`);
         }
       }
+
+      if (askBackEnabled && parsed?.decision === 'CONFLICT') {
+        this.decisionTrace?.answer({
+          mode: 'FALLBACK',
+          fallbackReason: 'GROUNDED_CONFLICT',
+          evidenceIds: items.map((item) => `${item.source}:${item.id}`),
+          ...(parsed.askedAbout ? { askedAbout: parsed.askedAbout } : {}),
+        });
+        return { text: setting.fallbackMessage, isFallback: true };
+      }
+
+      if (askBackEnabled && parsed?.decision === 'NEED_INFO') {
+        const askEvidenceIds = [
+          ...new Set(parsed.evidenceIds.flatMap((id) => refs.get(id) ?? [])),
+        ];
+        if (parsed.askedAbout) {
+          this.decisionTrace?.note('answer', { askedAbout: parsed.askedAbout });
+        }
+        return {
+          text: setting.fallbackMessage,
+          isFallback: true,
+          askBack: {
+            question: parsed.ask.question,
+            missing: parsed.ask.missing,
+            options: parsed.ask.options,
+            evidenceIds: askEvidenceIds,
+            sourceItems: items,
+          },
+        };
+      }
+
       // One mistyped citation must not discard an answer the rest supports:
       // unknown IDs are dropped, and at least one known ID must remain.
       const citedIds =
@@ -520,10 +631,56 @@ export class AiChatService {
           ? [...new Set(parsed.evidenceIds.flatMap((id) => refs.get(id) ?? []))]
           : [];
 
+      const guideRefs = new Set(
+        items
+          .filter((item) => isAskGuide(item))
+          .map((item) => `${item.source}:${item.id}`),
+      );
+      const factualCitedIds = citedIds.filter((id) => !guideRefs.has(id));
+      const guideCitedIds = citedIds.filter((id) => guideRefs.has(id));
+
+      // Guide-only ANSWER guard MUST run before the `directlyAnswered !== true`
+      // rejection below: models citing only an ask_guide often set it to false.
+      if (
+        askBackEnabled &&
+        parsed?.decision === 'ANSWER' &&
+        factualCitedIds.length === 0 &&
+        guideCitedIds.length > 0 &&
+        parsed.answer.trim()
+      ) {
+        if (askBackMode === 'on') {
+          return {
+            text: setting.fallbackMessage,
+            isFallback: true,
+            askBack: {
+              question: parsed.answer.trim(),
+              missing: [],
+              options: [],
+              evidenceIds: guideCitedIds,
+              sourceItems: items,
+              fromGuideOnly: true,
+            },
+          };
+        }
+        // Shadow records what it would have asked; the guide-only ANSWER then
+        // fails below like off, where the model never sees the guide.
+        this.decisionTrace?.note('answer', {
+          shadowAsk: {
+            fromGuideOnly: true,
+            question: parsed.answer.trim(),
+            evidenceIds: guideCitedIds,
+          },
+        });
+      }
+
+      // A guide row proves nothing in any mode (off never sees one), so an
+      // ANSWER needs at least one factual citation; shadow then matches off.
+      const effectiveCitedIds = factualCitedIds;
+
       if (
         parsed?.decision !== 'ANSWER' ||
         parsed.directlyAnswered !== true ||
-        citedIds.length === 0 ||
+        effectiveCitedIds.length === 0 ||
         parsed.answer === INSUFFICIENT_CONTEXT
       ) {
         const reason = !parsed
@@ -563,7 +720,7 @@ export class AiChatService {
         .map((question) => question.trim())
         .filter(Boolean)
         .slice(0, 3);
-      const dropped = parsed.evidenceIds.length - citedIds.length;
+      const dropped = parsed.evidenceIds.length - effectiveCitedIds.length;
       const partial = unanswered.length > 0;
       const text = partial
         ? `${parsed.answer.trim()}\n\n${PARTIAL_ANSWER_NOTE}`
@@ -577,7 +734,7 @@ export class AiChatService {
       );
       this.decisionTrace?.answer({
         mode: partial ? 'GROUNDED_PARTIAL' : 'GROUNDED',
-        evidenceIds: citedIds,
+        evidenceIds: effectiveCitedIds,
         ...(parsed.askedAbout ? { askedAbout: parsed.askedAbout } : {}),
       });
       if (dropped || partial)

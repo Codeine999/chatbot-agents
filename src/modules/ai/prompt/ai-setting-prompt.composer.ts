@@ -1,10 +1,13 @@
 import type { KnowledgeItem } from '../../../shared/contracts/chat.types';
+import { NEED_INFO_INTENT_KEY } from '../../../shared/knowledge/knowledge-routing.constants';
 import type { AiRuntimeSetting } from './ai-runtime.types';
 
 export type AiAnswerPromptInput = Readonly<{
   setting: AiRuntimeSetting;
   ragContext?: readonly KnowledgeItem[];
   modeRules: string;
+  /** Tag `need_info` rows as `kind: 'ask_guide'` in ragContext (only when ask-back is active). */
+  tagAskGuides?: boolean;
   /** Extra grounded data blocks, escaped like ragContext and never rules. */
   dataSections?: Readonly<Record<string, unknown>>;
 }>;
@@ -20,7 +23,12 @@ export function composeAiAnswerPrompt(input: AiAnswerPromptInput): string {
     section('responseStyle', formatResponseStyle(setting.responseStyle)),
     // section('promptVersion', String(setting.promptVersion)),
     section('modeRules', input.modeRules),
-    section('ragContext', safeJson(toRagContext(input.ragContext ?? []))),
+    section(
+      'ragContext',
+      safeJson(
+        toRagContext(input.ragContext ?? [], input.tagAskGuides === true),
+      ),
+    ),
     ...Object.entries(input.dataSections ?? {}).map(([name, value]) =>
       section(name, safeJson(value)),
     ),
@@ -64,11 +72,14 @@ function formatResponseStyle(style: AiRuntimeSetting['responseStyle']): string {
   ].join('\n');
 }
 
-function toRagContext(items: readonly KnowledgeItem[]) {
+function toRagContext(items: readonly KnowledgeItem[], tagAskGuides = false) {
   return items.map((item) => ({
     ref: `${item.source}:${item.id}`,
     source: item.source,
     id: item.id,
+    ...(tagAskGuides && item.metadata?.intentKey === NEED_INFO_INTENT_KEY
+      ? { kind: 'ask_guide' as const }
+      : {}),
     title: item.title ?? '',
     category: item.category ?? '',
     entityKey:

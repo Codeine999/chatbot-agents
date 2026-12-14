@@ -209,6 +209,7 @@ model AiSetting {
   responseStyle   Json     @default("{\"targetLength\":\"adaptive\",\"emojiLevel\":\"light\"}")
   promptVersion   Int      @default(1)
   fallbackMessage String?  @db.Text
+  askBackMode     String   @default("off") @db.VarChar(16)
   active          Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @default(now()) @updatedAt

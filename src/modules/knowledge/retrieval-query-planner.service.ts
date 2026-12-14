@@ -6,11 +6,27 @@ import {
   FOLLOW_UP,
   PRIVATE_CONTEXT,
   SOCIAL_MESSAGE,
+  STANDALONE_QUESTION_MARKER,
 } from './utils/follow-up-patterns';
 import { catalogLexicon } from '../products/search/catalog-fields';
 
 const MAX_HISTORY_MESSAGES = 6;
 const MAX_CONTEXT_CHARACTERS = 160;
+
+export type ResolveRetrievalQueryOptions = Readonly<{
+  askBackEnabled?: boolean;
+}>;
+
+/** True when the last message in recent context is a clarifying bot question. */
+export function hasOpenClarifyingAssistant(
+  history: readonly ChatContextMessage[],
+): boolean {
+  const last = history.slice(-MAX_HISTORY_MESSAGES).at(-1);
+  return (
+    last?.role === 'assistant' &&
+    (last.clarifying === true || last.text === CLARIFY_MESSAGE)
+  );
+}
 
 // for combine data to complete question by load history and make
 // question with history to complete question
@@ -18,12 +34,17 @@ export function resolveRetrievalQuery(
   input: string,
   history: readonly ChatContextMessage[],
   entityMarkers: readonly string[] = catalogLexicon(null).entityMarkers,
+  options: ResolveRetrievalQueryOptions = {},
 ): { query: string; missingReference: boolean } {
   const recent = history.slice(-MAX_HISTORY_MESSAGES);
   const lastUser = [...recent]
     .reverse()
     .find((message) => message.role === 'user');
   const lastAssistant = recent.at(-1);
+  const isClarifyingAssistant =
+    lastAssistant?.role === 'assistant' &&
+    (lastAssistant.clarifying === true ||
+      lastAssistant.text === CLARIFY_MESSAGE);
 
   // A number after an assistant question is an answer in the current topic.
   if (/^\d+(?:[.,]\d+)?$/u.test(input)) {
@@ -42,9 +63,7 @@ export function resolveRetrievalQuery(
   // The model words each clarifying question differently, so the turn carries
   // a flag; the fixed text still matches turns stored before the flag.
   if (
-    lastAssistant?.role === 'assistant' &&
-    (lastAssistant.clarifying === true ||
-      lastAssistant.text === CLARIFY_MESSAGE) &&
+    isClarifyingAssistant &&
     lastUser &&
     FOLLOW_UP.test(lastUser.text) &&
     !FOLLOW_UP.test(input) &&
@@ -53,6 +72,26 @@ export function resolveRetrievalQuery(
     safeContext(lastUser.text)
   ) {
     return { query: `${input}\n${lastUser.text}`, missingReference: false };
+  }
+
+  // Ask-Back multi-turn merge (only when ask-back is active): combine the
+  // customer's answer with every preceding user message in the trailing
+  // clarifying streak so 2-round ask-backs preserve the root question.
+  if (
+    options.askBackEnabled === true &&
+    isClarifyingAssistant &&
+    !FOLLOW_UP.test(input) &&
+    !SOCIAL_MESSAGE.test(input) &&
+    !STANDALONE_QUESTION_MARKER.test(input) &&
+    safeContext(input)
+  ) {
+    const chain = collectClarifyChain(recent);
+    if (chain.length > 0) {
+      return {
+        query: [input, ...chain].join('\n'),
+        missingReference: false,
+      };
+    }
   }
 
   if (!FOLLOW_UP.test(input)) return { query: input, missingReference: false };
@@ -103,6 +142,27 @@ export function resolveRetrievalQuery(
     return { query: input, missingReference: true };
   }
   return { query: `${lastUser.text}\n${input}`, missingReference: false };
+}
+
+function collectClarifyChain(recent: readonly ChatContextMessage[]): string[] {
+  const collected: string[] = [];
+  let index = recent.length - 1;
+  while (index >= 1) {
+    const assistant = recent[index];
+    if (
+      assistant.role !== 'assistant' ||
+      (assistant.clarifying !== true && assistant.text !== CLARIFY_MESSAGE)
+    ) {
+      break;
+    }
+    const user = recent[index - 1];
+    if (user.role !== 'user' || !safeContext(user.text)) {
+      break;
+    }
+    collected.push(user.text.trim());
+    index -= 2;
+  }
+  return collected;
 }
 
 function escapeRegExp(text: string): string {

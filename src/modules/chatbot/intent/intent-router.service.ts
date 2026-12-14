@@ -70,6 +70,8 @@ export class IntentRouterService {
       meta?: TurnMeta;
       /** The room is waiting for an admin. */
       handoffPending?: boolean;
+      /** Lazy ask-back check invoked only when the prior turn was clarifying. */
+      isAskBackEnabled?: () => Promise<boolean> | boolean;
     },
   ): Promise<RouteDecision> {
     const {
@@ -83,6 +85,7 @@ export class IntentRouterService {
       postbackData,
       meta,
       handoffPending,
+      isAskBackEnabled,
     } = params;
 
     this.logger.debug(
@@ -147,6 +150,7 @@ export class IntentRouterService {
       turnId,
       recentMessages,
       disableProduct: inRegister,
+      isAskBackEnabled,
     });
 
     const decision = decideFromRetrieval(retrieval, input, gate.label);

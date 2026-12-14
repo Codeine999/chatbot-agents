@@ -13,10 +13,6 @@ const FOLLOW_UP_THAI = [
   'โปรนี้',
   'สินค้านี้',
   'บริการนี้',
-  // Transport Business
-  // 'รอบรถ',
-  // 'ตาราง',
-  // 'เวลารถ'
 ];
 
 // English words need word boundaries so "it" does not match inside "item".
@@ -70,3 +66,12 @@ export const SOCIAL_MESSAGE = new RegExp(
   `^(?:(?:${SOCIAL_GREETINGS.join('|')})(?:${SOCIAL_PARTICLES.join('|')})?|${SOCIAL_STANDALONE.join('|')})[!. ]*$`,
   'iu',
 );
+
+/**
+ * Standalone question markers (Thai + `?`) indicating a fresh self-contained
+ * question rather than an answer to an open ask-back turn. Kept separate from
+ * Product RAG's `claimQuestionMarkers` so tuning ask-back never alters product
+ * price/stock claim guards.
+ */
+export const STANDALONE_QUESTION_MARKER =
+  /กี่|ไหม|หรือไม่|หรือเปล่า|รึเปล่า|เปล่า|มั้ย|อะไร|ไหน|เท่าไร|เท่าไหร่|ทำไม|ใคร|ยังไง|อย่างไร|ไง|ป่ะ|เมื่อไหร่|เมื่อไร|\?/u;

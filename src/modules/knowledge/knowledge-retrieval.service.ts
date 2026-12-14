@@ -17,6 +17,7 @@ import {
   DEFAULT_LEXICAL_MIN_COVERAGE,
   DEFAULT_RAG_MIN_VECTOR_SIMILARITY,
   MAX_RAG_EVIDENCE_CHARACTERS,
+  isAskGuide,
 } from '../../shared/knowledge/knowledge-routing.constants';
 import {
   ChatContextMessage,
@@ -28,7 +29,10 @@ import { AnswerPatternService } from './answer-pattern.service';
 import { filterByPlace } from '../../shared/knowledge/knowledge-places';
 import { MicroKnowledgeService } from './micro-knowledge.service';
 import { SemanticSearchService } from './semantic-search.service';
-import { resolveRetrievalQuery } from './retrieval-query-planner.service';
+import {
+  hasOpenClarifyingAssistant,
+  resolveRetrievalQuery,
+} from './retrieval-query-planner.service';
 import { FOLLOW_UP } from './utils/follow-up-patterns';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CommerceScopeService } from '../commerce/commerce-scope.service';
@@ -65,6 +69,8 @@ type RetrievalContext = LineAiUsageContext &
     disableProduct?: boolean;
     embedding?: EmbeddingResult;
     forceGrounded?: boolean;
+    /** Lazy check invoked only when the prior turn was a clarifying question. */
+    isAskBackEnabled?: () => Promise<boolean> | boolean;
   }>;
 
 @Injectable()
@@ -205,10 +211,16 @@ export class KnowledgeRetrievalService {
     context: RetrievalContext = {},
   ): Promise<KnowledgeRetrievalResult> {
     const redacted = redactPii(message);
+    const recentMessages = context.recentMessages ?? [];
+    const askBackEnabled =
+      context.isAskBackEnabled && hasOpenClarifyingAssistant(recentMessages)
+        ? await context.isAskBackEnabled()
+        : false;
     const resolved = resolveRetrievalQuery(
       redacted,
-      context.recentMessages ?? [],
+      recentMessages,
       FOLLOW_UP.test(redacted) ? await this.entityMarkers() : undefined,
+      askBackEnabled ? { askBackEnabled: true } : undefined,
     );
 
     if (resolved.missingReference) {
@@ -388,7 +400,9 @@ export class KnowledgeRetrievalService {
       (item) =>
         item.source === 'ANSWER_PATTERN' &&
         item.metadata?.safeDirect === true &&
-        item.renderMode !== 'REWRITE',
+        item.renderMode !== 'REWRITE' &&
+        // Ask-back guidance answers no question, whatever its renderMode.
+        !isAskGuide(item),
     );
     if (!exact.length) return undefined;
     // Multiple complete DIRECT presets with identical content are equivalent;

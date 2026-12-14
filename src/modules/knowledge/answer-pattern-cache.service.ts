@@ -43,6 +43,8 @@ export class AnswerPatternCacheService
   private entries: AnswerPatternCacheEntry[] = [];
   private micro: MicroKnowledge[] = [];
   private loadedAt = 0;
+  /** Memoized capped-table intentKey lookups; cleared on every refresh. */
+  private intentKeyPresence = new Map<string, boolean>();
   /** In-flight refresh; concurrent callers await this instead of re-querying. */
   private refreshing: Promise<void> | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -91,6 +93,58 @@ export class AnswerPatternCacheService
       return null;
     }
     return { patterns: this.entries, micro: this.micro };
+  }
+
+  /**
+   * Checks whether at least one active row in AnswerPattern or MicroKnowledge
+   * carries `intentKey`. Never returns false solely due to TTL expiry: if the
+   * cache has loaded before, serves the latest entries while refreshing in the
+   * background; if either source hit the 500-row cap, falls back to a memoized
+   * indexed `findFirst` so low-priority rows are not missed.
+   */
+  async hasIntentKey(intentKey: string): Promise<boolean> {
+    if (this.loadedAt === 0) {
+      await this.refresh();
+    } else if (Date.now() - this.loadedAt > CACHE_TTL_MS) {
+      void this.refresh();
+    }
+
+    if (
+      this.entries.some((row) => row.intentKey === intentKey) ||
+      this.micro.some((row) => row.intentKey === intentKey)
+    ) {
+      return true;
+    }
+
+    const patternsCapped = this.entries.length >= MAX_CACHED_PATTERNS;
+    const microCapped = this.micro.length >= MAX_CACHED_PATTERNS;
+    if (!patternsCapped && !microCapped) return false;
+
+    const cached = this.intentKeyPresence.get(intentKey);
+    if (cached !== undefined) return cached;
+
+    try {
+      const where = { active: true, intentKey, ...this.scope };
+      const checks: Promise<{ id: string } | null>[] = [];
+      if (patternsCapped) {
+        checks.push(
+          this.prisma.answerPattern.findFirst({ where, select: { id: true } }),
+        );
+      }
+      if (microCapped) {
+        checks.push(
+          this.prisma.microKnowledge.findFirst({ where, select: { id: true } }),
+        );
+      }
+      const found = (await Promise.all(checks)).some(Boolean);
+      this.intentKeyPresence.set(intentKey, found);
+      return found;
+    } catch (error) {
+      this.logger.warn(
+        `[AnswerPatternCache] capped intentKey lookup failed (${error instanceof Error ? error.name : 'unknown error'})`,
+      );
+      return false;
+    }
   }
 
   refresh(): Promise<void> {
@@ -169,6 +223,7 @@ export class AnswerPatternCacheService
       this.entries = rows;
       this.micro = micro;
       this.loadedAt = Date.now();
+      this.intentKeyPresence.clear();
       this.logger.debug(
         `[AnswerPatternCache] loaded ${rows.length} pattern(s) and ${micro.length} fact(s) in ${Date.now() - started}ms`,
       );

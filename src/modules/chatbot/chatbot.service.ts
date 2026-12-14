@@ -25,7 +25,16 @@ import { StickerIntentService } from './intent/sticker-intent.service';
 import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service';
 import { logBlock, logSafeText } from '../../utils/text.utils';
 import { isRegistrationEnabled } from '../registration/registration-feature';
-import { CLARIFY_MESSAGE } from '../../shared/knowledge/knowledge-routing.constants';
+import {
+  CLARIFY_MESSAGE,
+  INSUFFICIENT_CONTEXT,
+} from '../../shared/knowledge/knowledge-routing.constants';
+import {
+  DEFAULT_ASK_BACK_MAX_ATTEMPTS,
+  type AskBackMode,
+} from './ask-back/ask-back-mode';
+import { validateAskBack } from './ask-back/ask-back.validator';
+import type { AiRuntimeSetting } from '../ai/prompt/ai-runtime.types';
 import { InsufficientCreditException } from '../usage/credit-point/insufficient-credit.exception';
 import { isCancelKeyword } from './intent/utils/cancel-keyword';
 import { DecisionTraceService } from '../decision-log/decision-trace.service';
@@ -52,6 +61,7 @@ export class ChatbotService {
   private readonly logger = new Logger(ChatbotService.name);
   private readonly aiMaxMessageLength: number;
   private readonly waitingLimits: PhaticLimits;
+  private readonly askBackMaxAttempts: number;
 
   constructor(
     private readonly intentRouterService: IntentRouterService,
@@ -70,6 +80,7 @@ export class ChatbotService {
       this.configService.get('AI_MAX_MESSAGE_LENGTH') ?? 1000,
     );
     this.waitingLimits = readTurnUnderstandingConfig(configService).limits;
+    this.askBackMaxAttempts = DEFAULT_ASK_BACK_MAX_ATTEMPTS;
   }
 
   async handleTextMessage(request: ChatRequest): Promise<ChatResponse> {
@@ -172,6 +183,14 @@ export class ChatbotService {
       this.turnMeta?.adminActiveWindowSec,
     );
 
+    let turnAskBack:
+      | Promise<{ setting?: AiRuntimeSetting; mode: AskBackMode }>
+      | undefined;
+    const loadTurnAskBack = () =>
+      (turnAskBack ??=
+        this.aiChatService.resolveTurnAskBack?.() ??
+        Promise.resolve({ mode: 'off' as const }));
+
     const decision = await this.intentRouterService.resolve({
       ...usage,
       input,
@@ -180,6 +199,7 @@ export class ChatbotService {
       postbackData,
       meta,
       handoffPending: request.handoffPending,
+      isAskBackEnabled: async () => (await loadTurnAskBack()).mode !== 'off',
     });
 
     this.decisionTrace?.route(decision);
@@ -290,12 +310,27 @@ export class ChatbotService {
         });
 
       case 'ANSWER_KNOWLEDGE': {
+        // DIRECT presets never call the model or read AiSetting; skip lazy load.
+        const resolvedAskBack =
+          decision.retrieval?.route !== 'DIRECT'
+            ? await loadTurnAskBack()
+            : undefined;
+        const askBackMode: AskBackMode = resolvedAskBack?.mode ?? 'off';
+
         const result = await this.aiChatService.answerKnowledge(input, {
           ...usage,
           recentMessages,
           ...(roomState ? { roomState } : {}),
           retrievalQuery: decision.resolvedQuery,
           retrieval: decision.retrieval,
+          ...(resolvedAskBack
+            ? {
+                askBackMode,
+                ...(resolvedAskBack.setting
+                  ? { runtimeSetting: resolvedAskBack.setting }
+                  : {}),
+              }
+            : {}),
           // Only a route that skipped both the classifier and a trusted rule
           // may leave grounding for general chat.
           allowGeneralExit:
@@ -304,6 +339,16 @@ export class ChatbotService {
               decision.source === 'DATABASE' ||
               decision.source === 'EMBEDDING'),
         });
+
+        if (result.askBack && askBackMode !== 'off') {
+          return this.askBackResponse({
+            result,
+            askBackMode,
+            input,
+            recentMessages,
+            userId,
+          });
+        }
 
         const general =
           decision.retrieval?.product?.plan.mode === 'GENERAL' ||
@@ -565,6 +610,87 @@ export class ChatbotService {
       ]),
     );
     return this.response('', 'SYSTEM', 'EXCLUDE');
+  }
+
+  /**
+   * Validates and handles a grounded ask-back (`NEED_INFO` or promoted
+   * guide-only `ANSWER`). `shadow`, `CLARIFY_LIMIT`, and `ASK_BACK_INVALID`
+   * all flow through `aiResponse` so `decisionTrace.handoff('AI_FALLBACK')`
+   * and `handoffRequested` stay consistent with normal fallbacks.
+   */
+  private async askBackResponse(params: {
+    result: AiAnswerResult;
+    askBackMode: Exclude<AskBackMode, 'off'>;
+    input: string;
+    recentMessages: readonly ChatContextMessage[];
+    userId: string;
+  }): Promise<ChatResponse> {
+    const { result, askBackMode, input, recentMessages, userId } = params;
+    const askBack = result.askBack!;
+    const validation = validateAskBack({
+      askBack,
+      currentMessage: input,
+      recentMessages,
+      maxAttempts: this.askBackMaxAttempts,
+    });
+    const allEvidenceIds = askBack.sourceItems.map(
+      (item) => `${item.source}:${item.id}`,
+    );
+
+    if (askBackMode === 'shadow') {
+      this.decisionTrace?.answer({
+        mode: 'FALLBACK',
+        fallbackReason: INSUFFICIENT_CONTEXT,
+        evidenceIds: allEvidenceIds,
+      });
+      this.decisionTrace?.note('answer', {
+        shadowAsk: {
+          question: askBack.question,
+          missing: askBack.missing,
+          options: askBack.options,
+          valid: validation.ok,
+          reason: validation.ok ? validation.source : validation.reason,
+          consecutiveClarifies: validation.consecutiveClarifies,
+        },
+      });
+      return this.aiResponse(result, 'KNOWLEDGE', userId, 'ANSWERED');
+    }
+
+    if (!validation.ok) {
+      this.decisionTrace?.answer({
+        mode: 'FALLBACK',
+        fallbackReason: validation.reason,
+        evidenceIds: allEvidenceIds,
+      });
+      this.decisionTrace?.note('answer', {
+        askBackRejected: validation.detail,
+        consecutiveClarifies: validation.consecutiveClarifies,
+      });
+      return this.aiResponse(result, 'KNOWLEDGE', userId, 'ANSWERED');
+    }
+
+    this.decisionTrace?.answer({
+      mode: 'CLARIFY',
+      evidenceIds: [...validation.evidenceIds],
+    });
+    this.decisionTrace?.note('answer', {
+      askSource: askBack.fromGuideOnly
+        ? 'GUIDE_ONLY_PROMOTED'
+        : validation.source,
+      missing: validation.missing,
+      options: validation.options,
+      consecutiveClarifies: validation.consecutiveClarifies,
+    });
+    return {
+      ...this.response(
+        validation.text,
+        'KNOWLEDGE',
+        'INCLUDE',
+        'ASKED',
+        validation.question,
+      ),
+      clarifying: true,
+    };
   }
 
   private async aiResponse(

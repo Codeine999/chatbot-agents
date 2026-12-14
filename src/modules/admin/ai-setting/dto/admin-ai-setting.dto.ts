@@ -4,6 +4,7 @@ import {
   aiResponseStyleSchema,
   aiSkillsSchema,
 } from '../../../ai/ai-setting/ai-setting-config';
+import { askBackModeSchema } from '../../../chatbot/ask-back/ask-back-mode';
 
 const aiSettingFields = {
   tenantId: z.string().uuid().nullable(),
@@ -14,6 +15,7 @@ const aiSettingFields = {
   responseStyle: aiResponseStyleSchema,
   promptVersion: z.number().int().min(1).max(2_147_483_647),
   fallbackMessage: z.string().trim().max(50_000).nullable(),
+  askBackMode: askBackModeSchema,
   active: z.boolean(),
 } as const;
 
@@ -31,6 +33,7 @@ const createAiSettingSchema = z
     }),
     promptVersion: aiSettingFields.promptVersion.default(1),
     fallbackMessage: aiSettingFields.fallbackMessage.optional(),
+    askBackMode: aiSettingFields.askBackMode.optional(),
     active: aiSettingFields.active.default(true),
   })
   .strict();

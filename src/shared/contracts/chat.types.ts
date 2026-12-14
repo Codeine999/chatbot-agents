@@ -251,6 +251,15 @@ export type AiRequestContext = LineAiUsageContext &
     roomState?: RoomStateContext;
   }>;
 
+export type AskBackPayload = Readonly<{
+  question: string;
+  missing: readonly string[];
+  options: readonly string[];
+  evidenceIds: readonly string[];
+  sourceItems: readonly KnowledgeItem[];
+  fromGuideOnly?: true;
+}>;
+
 export type KnowledgeAnswerContext = AiRequestContext &
   Readonly<{
     retrievalQuery?: string;
@@ -260,6 +269,12 @@ export type KnowledgeAnswerContext = AiRequestContext &
      * may hand a non-business message to general chat instead of staff.
      */
     allowGeneralExit?: boolean;
+    /**
+     * Pre-resolved per-turn runtime setting and effective Ask-Back mode so
+     * retrieval and grounded answering share one DB read and one consistent mode.
+     */
+    runtimeSetting?: AiRuntimeSetting;
+    askBackMode?: AskBackMode;
   }>;
 
 export type AiAnswerResult = Readonly<{
@@ -270,6 +285,13 @@ export type AiAnswerResult = Readonly<{
   handoff?: boolean;
   /** The grounded model judged the message non-business and general chat answered. */
   general?: boolean;
+  /**
+   * Grounded model asked for missing customer information (`NEED_INFO` or
+   * guide-only `ANSWER` in `on` mode). Paired with `isFallback: true` as a
+   * fail-safe default: callers that ignore `askBack` safely hand off instead
+   * of sending `fallbackMessage` as a normal non-handoff reply.
+   */
+  askBack?: AskBackPayload;
 }>;
 
 export type KnowledgeItem = {
@@ -286,6 +308,8 @@ export type KnowledgeItem = {
 };
 
 import type { AiProviderImage } from '../../ai-provider/types/ai-provider.types';
+import type { AiRuntimeSetting } from '../../modules/ai/prompt/ai-runtime.types';
+import type { AskBackMode } from '../../modules/chatbot/ask-back/ask-back-mode';
 import type { LineAiUsageContext } from '../../modules/usage/billing/ai-usage.types';
 import type {
   CatalogRef,

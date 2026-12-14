@@ -33,5 +33,24 @@ export const MAX_RAG_EVIDENCE_CHARACTERS = 12_000;
  */
 export const HANDOFF_INTENT_KEY = 'contact.admin';
 
+/**
+ * A knowledge row with this `intentKey` teaches the grounded model how to ask
+ * back for missing details (e.g. origin/destination, model/size, branch) when
+ * a customer's question is underspecified. Unlike HANDOFF_INTENT_KEY, it stays
+ * in selectedItems (tagged `kind: 'ask_guide'`) and must never be cited alone
+ * as a factual ANSWER.
+ */
+export const NEED_INFO_INTENT_KEY = 'need_info';
+
+/**
+ * Ask-back guide rows are prompt guidance, not facts: never a DIRECT reply,
+ * and never shown to the model while the company's ask-back mode is off.
+ */
+export function isAskGuide(
+  item: { metadata?: { intentKey?: unknown } | null } | undefined,
+): boolean {
+  return item?.metadata?.intentKey === NEED_INFO_INTENT_KEY;
+}
+
 export const INSUFFICIENT_CONTEXT = 'INSUFFICIENT_CONTEXT';
 export const CLARIFY_MESSAGE = 'ช่วยอธิบายเพิ่มเติมหน่อยได้มั้ยคะ';

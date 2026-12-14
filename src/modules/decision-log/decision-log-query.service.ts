@@ -75,6 +75,7 @@ const COUNTED_ANSWER_TYPES = {
   knowledge: 'KNOWLEDGE',
   microKnowledge: 'MICRO_KNOWLEDGE',
   mixedKnowledge: 'MIXED_KNOWLEDGE',
+  clarify: 'CLARIFY',
 } as const;
 
 const COUNTED_TYPE_SET: ReadonlySet<string> = new Set(
