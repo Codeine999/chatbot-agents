@@ -3,7 +3,7 @@ import type {
   ChatContextMessage,
   KnowledgeItem,
 } from '../../../shared/contracts/chat.types';
-import { NEED_INFO_INTENT_KEY } from '../../../shared/knowledge/knowledge-routing.constants';
+import { isAskGuide } from '../../../shared/knowledge/knowledge-routing.constants';
 import { normalizeText } from '../../../utils/text.utils';
 import { promisesStaff } from '../answer/clarify/clarify-prompt';
 import { DEFAULT_ASK_BACK_MAX_ATTEMPTS } from './ask-back-mode';
@@ -11,6 +11,7 @@ import { DEFAULT_ASK_BACK_MAX_ATTEMPTS } from './ask-back-mode';
 export const ASK_BACK_MAX_QUESTION_CHARS = 200;
 export const ASK_BACK_MAX_MISSING = 3;
 export const ASK_BACK_MAX_MISSING_CHARS = 40;
+export const ASK_BACK_MIN_OPTIONS = 2;
 export const ASK_BACK_MAX_OPTIONS = 4;
 export const ASK_BACK_MAX_OPTION_CHARS = 60;
 
@@ -146,15 +147,24 @@ function buildOptionsCorpus(sourceItems: readonly KnowledgeItem[]): string {
     if (item.answer) parts.push(item.answer);
     if (item.metadata?.meta) parts.push(JSON.stringify(item.metadata.meta));
   }
-  return normalizeText(parts.join('\n'));
+  return ` ${normalizeText(parts.join('\n'))} `;
 }
 
+/**
+ * Choices may only come from the store's ask-back guide rows. The other rows are
+ * whatever retrieval happened to return for a vague question, so listing their
+ * names would offer the customer an arbitrary part of the catalog as the menu.
+ * A choice must stand on its own in the guide (start, end, a space or
+ * punctuation on both sides): a word that is only part of the guide's sentence,
+ * such as "ต้นทาง" in "ระบุต้นทางและปลายทาง", is not a choice the store offered.
+ * Fewer than two is not a choice and is not listed.
+ */
 function filterGroundedOptions(
   options: readonly string[],
   sourceItems: readonly KnowledgeItem[],
 ): string[] {
   if (!options.length) return [];
-  const corpus = buildOptionsCorpus(sourceItems);
+  const corpus = buildOptionsCorpus(sourceItems.filter(isAskGuide));
   const seen = new Set<string>();
   const kept: string[] = [];
   for (const raw of options) {
@@ -163,14 +173,18 @@ function filterGroundedOptions(
       continue;
     }
     const normalized = normalizeText(trimmed);
-    if (!normalized || seen.has(normalized) || !corpus.includes(normalized)) {
+    if (
+      !normalized ||
+      seen.has(normalized) ||
+      !corpus.includes(` ${normalized} `)
+    ) {
       continue;
     }
     seen.add(normalized);
     kept.push(trimmed);
     if (kept.length >= ASK_BACK_MAX_OPTIONS) break;
   }
-  return kept;
+  return kept.length >= ASK_BACK_MIN_OPTIONS ? kept : [];
 }
 
 function sanitizeMissing(missing: readonly string[]): string[] {
@@ -209,7 +223,7 @@ function pickSafeGuideRecovery(
   sourceItems: readonly KnowledgeItem[],
 ): { text: string; evidenceId: string } | null {
   for (const item of sourceItems) {
-    if (item.metadata?.intentKey !== NEED_INFO_INTENT_KEY) continue;
+    if (!isAskGuide(item)) continue;
     const text = item.answer?.trim() ?? '';
     if (
       !text ||
