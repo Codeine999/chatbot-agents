@@ -442,7 +442,8 @@ export class ChatbotService {
     if (requested !== 'NO_ROOM' && request.conversationId) {
       await this.turnMeta?.markHandoffNotice(request.conversationId);
     }
-    return this.response('', 'SYSTEM', 'CLEAR');
+    // A photo does not change the topic: keep the context for the next text.
+    return this.response('', 'SYSTEM', 'EXCLUDE');
   }
 
   //  Image Handle Sticker
@@ -753,10 +754,12 @@ export class ChatbotService {
     // that arrives before the first notice is sent must not get another one.
     if (anchor?.metaKey && request === 'REQUESTED')
       await this.turnMeta?.markHandoffNotice(anchor.metaKey);
+    // A customer who asks for staff closes the bot topic; a knowledge row
+    // that hands off keeps it, so follow-ups while waiting still resolve.
     return this.response(
       this.replyTemplateService.contactAdmin(),
       'RULE',
-      'CLEAR',
+      anchor ? 'EXCLUDE' : 'CLEAR',
       'HANDOFF_NOTICE',
     );
   }
@@ -766,8 +769,8 @@ export class ChatbotService {
    * ("ชำระเงินแล้วครับ", "เอา2คน" in real chats). Repeating "เดี๋ยวแอดมินจะเข้ามา
    * ดูแล" to every message tells the customer nothing new, so the waiting
    * notice is said at most once per cooldown and never while an admin talks.
-   * EXCLUDE: the context was cleared by the first handoff; clearing it again
-   * would drop answers given since.
+   * EXCLUDE: a handoff never clears the context (only resume-bot does), so
+   * follow-ups while waiting still resolve against the earlier topic.
    */
   private async repeatHandoff(meta: TurnMeta): Promise<ChatResponse> {
     const notice = repeatHandoffNotice(meta, Date.now(), this.waitingLimits);
@@ -846,8 +849,8 @@ export class ChatbotService {
         if (metaKey) await this.turnMeta?.markHandoffNotice(metaKey);
         this.decisionTrace?.handoff('CLARIFY');
         this.decisionTrace?.answer({ mode: 'CLARIFY_HANDOFF' });
-        // First handoff clears context, like every other first handoff.
-        return this.response(reply.reply, 'AI', 'CLEAR', 'HANDOFF_NOTICE');
+        // A handoff keeps the context; only resume-bot starts the room fresh.
+        return this.response(reply.reply, 'AI', 'EXCLUDE', 'HANDOFF_NOTICE');
       }
       this.decisionTrace?.answer({ mode: 'CLARIFY' });
       return this.response(reply.reply, 'AI', 'EXCLUDE', 'HANDOFF_NOTICE');
@@ -891,13 +894,13 @@ export class ChatbotService {
     const request = await this.userSessionService.requestAdmin(userId);
     if (request === 'ALREADY_WAITING') {
       this.decisionTrace?.note('handoff', { fallbackNotice: 'SUPPRESSED' });
-      return this.response('', 'SYSTEM', 'CLEAR');
+      return this.response('', 'SYSTEM', 'EXCLUDE');
     }
     // No room to hand off to: the customer got a fallback and nobody was told.
     return this.response(
       text,
       'SYSTEM',
-      'CLEAR',
+      'EXCLUDE',
       request === 'REQUESTED' ? 'HANDOFF_NOTICE' : 'FALLBACK',
     );
   }

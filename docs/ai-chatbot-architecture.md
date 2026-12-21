@@ -321,7 +321,7 @@ Source: [ChatbotService](../src/modules/chatbot/chatbot.service.ts), [IntentRout
 | handleStickerMessage | hints/text → StickerIntentService.resolve → greeting/thanks/unknown template หรือส่ง TEXT กลับเข้า handleTextMessage |
 | response | text/source/contextPolicy → ChatResponse ไม่มี I/O |
 | aiResponse | AiAnswerResult + source → ChatResponse; isFallback=true→EXCLUDE ไม่เช่นนั้น INCLUDE |
-| contactAdminResponse | userId+businessFallback → requestAdmin; true→answerFallback + SYSTEM/EXCLUDE; false (ลูกค้าขอคุยแอดมินเอง)→contactAdmin template + RULE/CLEAR |
+| contactAdminResponse | userId+businessFallback → requestAdmin; true→answerFallback + SYSTEM/EXCLUDE; false (ลูกค้าขอคุยแอดมินเอง)→contactAdmin template + RULE/CLEAR; แถว KB `contact.admin` (anchor)→RULE/EXCLUDE |
 | answerKnowledge | message/context.retrieval? → ใช้ retrieval เดิมหรือ retrieve; safe DIRECT ANSWER_PATTERN ที่ไม่ REWRITE และ answer ไม่ว่าง → stored text; selectedItems มี→generateFromKnowledge; ไม่พบ→configured fallback |
 | answerGeneral | message/context → getActiveAiSetting → toAiProviderMessages → composeAiAnswerPrompt(ragContext=[]) → generateText |
 | answerFallback | getActiveAiSetting → {text:fallbackMessage,isFallback:true}; ไม่เรียก provider |
@@ -336,9 +336,10 @@ Action executor:
 - START_AI_CHAT → askAiChatQuestion template, CLEAR
 - CONTINUE_AI_CHAT / GENERAL_QUESTION → answerGeneral → aiResponse
 - CLARIFY → “ช่วยอธิบายเพิ่มเติมหน่อยได้มั้ยคะ”, RULE/INCLUDE
-- ANSWER_KNOWLEDGE → answerKnowledge → aiResponse; ทุก isFallback=true (รวม budget/error/invalid) ทำ requestAdmin และคืน SYSTEM/CLEAR; คำตอบสำเร็จ INCLUDE
+- ANSWER_KNOWLEDGE → answerKnowledge → aiResponse; ทุก isFallback=true (รวม budget/error/invalid) ทำ requestAdmin และคืน SYSTEM/EXCLUDE (ไม่ล้างบริบท); คำตอบสำเร็จ INCLUDE
 - ข้อความ fallback ("รอแอดมิน") ส่งครั้งเดียวต่อหนึ่ง request: ถ้าห้องเป็น waiting_admin อยู่แล้ว fallback รอบถัดไปไม่ส่งข้อความ (decision trace note `fallbackNotice: SUPPRESSED`) คำถามที่บอทตอบได้ยังตอบตามปกติ; เมื่อแอดมินตอบแล้วห้องกลับเป็น open fallback ครั้งถัดไปจะแจ้งอีกครั้ง; ไม่มีห้อง (เช่น preview) ส่งตามเดิม
-- CONTACT_ADMIN / FALLBACK → contactAdminResponse; SYSTEM/CLEAR สำหรับ business fallback
+- CONTACT_ADMIN / FALLBACK → contactAdminResponse; SYSTEM/EXCLUDE สำหรับ business fallback
+- การส่งต่อแอดมินไม่ล้างบริบท (fallback, แถว KB `contact.admin`, clarify ที่ต้องเรียกแอดมิน, รูปภาพ = EXCLUDE) ยกเว้นลูกค้าขอคุยแอดมินเอง (CLEAR); บริบทถูกล้างตอน resume-bot
 - GENERAL/image ที่ isFallback=true ผ่าน aiResponse จะ requestAdmin เช่นกัน โดยไม่ตั้ง Redis mute และไม่ล้าง registration session
 - Default/empty → default menu, CLEAR
 - Registration actions เป็น call boundary ไป RegistrationFlowService; ไม่อธิบาย implementation ในเอกสารนี้

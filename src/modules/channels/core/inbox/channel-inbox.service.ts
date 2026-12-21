@@ -12,6 +12,7 @@ import { Prisma } from '../../../../generated/prisma/client';
 import type { ChannelMessage } from '../../../../generated/prisma/client';
 import { FileStorageService } from '../../../../infra/storage/file-storage.service';
 import { PrismaService } from '../../../../prisma/prisma.service';
+import { loadAdminNames } from '../../../../shared/inbox/admin-sender';
 import {
   channelUserId,
   type StoredChannelKind,
@@ -299,16 +300,20 @@ export class ChannelInboxService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: limit,
       });
-      return this.withMediaUrls(rows.map((row) => this.historyItem(row)));
+      return this.historyItems(rows);
     }
     const rows = await this.prisma.channelMessage.findMany({
       where: { conversationId, ...keyset },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
     });
-    return this.withMediaUrls(
-      rows.reverse().map((row) => this.historyItem(row)),
-    );
+    return this.historyItems(rows.reverse());
+  }
+
+  /** History rows for the dashboard: sender name added, media URLs signed. */
+  private async historyItems(rows: ChannelMessage[]) {
+    const names = await loadAdminNames(this.prisma, rows);
+    return this.withMediaUrls(rows.map((row) => this.historyItem(row, names)));
   }
 
   /**
@@ -515,7 +520,7 @@ export class ChannelInboxService {
   }
 
   private async adminReply(message: ChannelMessage) {
-    return (await this.withMediaUrls([this.historyItem(message)]))[0];
+    return (await this.historyItems([message]))[0];
   }
 
   /** Stops the bot answering this customer until resume; admins can still reply. */
@@ -650,11 +655,15 @@ export class ChannelInboxService {
   }
 
   /** Same field names as LineChatHistory; internal bookkeeping stays out. */
-  private historyItem(row: ChannelMessage) {
+  private historyItem(row: ChannelMessage, adminNames: Map<string, string>) {
     return {
       id: row.id,
       conversationId: row.conversationId,
       sender: row.sender,
+      sentByAdminId: row.sentByAdminId,
+      sentByAdminName: row.sentByAdminId
+        ? (adminNames.get(row.sentByAdminId) ?? null)
+        : null,
       messageType: row.messageType,
       text: row.text,
       mediaUrl: row.mediaUrl,

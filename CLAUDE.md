@@ -42,13 +42,13 @@
 **Actions**: `RICH_MENU_REPLY`, `CANCEL_SESSION`, `START_REGISTER/CONTINUE_REGISTER` (RegistrationFlowService, Redis session), `CONTACT_ADMIN`, `START_AI_CHAT`, `GENERAL_QUESTION`, `CLARIFY`, `ANSWER_KNOWLEDGE`
 
 **`ChatbotService.aiResponse` (contextPolicy rules that must not break)**:
-- `isFallback` → `fallbackResponse`: `requestAdmin`, then `SYSTEM/CLEAR`; when the room is already `waiting_admin` (`ALREADY_WAITING`) the text is `''` so the fallback notice is said once per admin request
+- `isFallback` → `fallbackResponse`: `requestAdmin`, then `SYSTEM/EXCLUDE` (a handoff keeps the context; resume-bot clears it); when the room is already `waiting_admin` (`ALREADY_WAITING`) the text is `''` so the fallback notice is said once per admin request
 - Partial answer (`result.handoff`) → reply + `requestAdmin`, `INCLUDE`
 - Normal answer → `INCLUDE` (`KNOWLEDGE`/`AI` source)
-- CLEAR is used for menu / cancel / register / customer-initiated "contact admin"
+- CLEAR is used for menu / cancel / register / customer-initiated "contact admin" only. Every other handoff (fallback, `contact.admin` knowledge row, clarify `needsStaff`, photo) is `EXCLUDE`
 - `contact.admin` knowledge row (`handoffAnchor`) matching again in a room that is already `waiting_admin` → `repeatHandoff`: the first-handoff text is never repeated; `handoffWaiting` at most once per `HANDOFF_PING_COOLDOWN_SEC` (900s, from `TurnMeta.handoffNoticeAt`, set as soon as the anchor's `requestAdmin` returns `REQUESTED`), silent while an admin is active, `EXCLUDE`. A request the customer types or taps is still confirmed every time
 - `CLARIFY` → `clarifyResponse`: one LLM call (`AiChatService.askClarify`, `CLARIFY_RULES`, skills left out) over the room's last 8 DB messages (`ConversationHistoryService`: photos, admin replies; cut at the current message's row found by id from `turnId`, LIVE rows only, sent replies only, stops at a LINE registration reply; Redis context when none). JSON `{reply, asksCustomer, needsStaff}`:
-  - `needsStaff` (or a reply promising staff in an open room) → real `requestAdmin`: `REQUESTED` → `CLEAR` + `HANDOFF_NOTICE` (mode `CLARIFY_HANDOFF`), `ALREADY_WAITING` → `EXCLUDE`, `NO_ROOM` → fixed `CLARIFY_MESSAGE`
+  - `needsStaff` (or a reply promising staff in an open room) → real `requestAdmin`: `REQUESTED` → `EXCLUDE` + `HANDOFF_NOTICE` (mode `CLARIFY_HANDOFF`), `ALREADY_WAITING` → `EXCLUDE`, `NO_ROOM` → fixed `CLARIFY_MESSAGE`
   - a question → `INCLUDE` + `ASKED` + `clarifying: true` (the flag replaces the old text match in `resolveRetrievalQuery`); an acknowledgement → `EXCLUDE`
   - budget/provider/JSON failure → fixed `CLARIFY_MESSAGE`
   - nothing clock-derived may enter the prompt (roomState is sent as `{waitingForStaff}` only) or a retry gets a new billing key

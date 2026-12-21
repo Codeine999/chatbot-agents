@@ -9,6 +9,7 @@ import {
   LineChatSender,
 } from '../../../generated/prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { withAdminNames } from '../../../shared/inbox/admin-sender';
 import { MessageProcessorService } from '../../conversation/message/message-processor.service';
 import { LineChannelAdapter } from './line-channel.adapter';
 import { LoadContextService } from '../../chatbot/context/load-context.service';
@@ -247,7 +248,7 @@ export class LineWebhookService {
         take: limit,
       });
 
-      return this.withMediaUrls(await this.withAdminUsernames(messages));
+      return this.withMediaUrls(await this.withAdminSenders(messages));
     }
 
     const messages = await this.prisma.lineChatHistory.findMany({
@@ -256,9 +257,7 @@ export class LineWebhookService {
       take: limit,
     });
 
-    return this.withMediaUrls(
-      await this.withAdminUsernames(messages.reverse()),
-    );
+    return this.withMediaUrls(await this.withAdminSenders(messages.reverse()));
   }
 
   /**
@@ -283,36 +282,14 @@ export class LineWebhookService {
   }
 
   /**
-   * Replaces `sentByAdminId` with the admin's username so the dashboard can
-   * show who replied. Null when no admin sent it (bot/customer) or the admin
-   * no longer exists; the dashboard treats null as an AI reply.
+   * Adds `sentByAdminName` so the dashboard can show who replied.
+   * `sentByAdminId` stays the admin's id. Both are null when no admin sent it
+   * (bot/customer/imported row) or the admin no longer exists.
    */
-  private async withAdminUsernames<T extends { sentByAdminId: string | null }>(
+  private withAdminSenders<T extends { sentByAdminId: string | null }>(
     messages: T[],
-  ): Promise<T[]> {
-    const ids = [
-      ...new Set(
-        messages
-          .map((message) => message.sentByAdminId)
-          .filter((id): id is string => id !== null),
-      ),
-    ];
-    if (ids.length === 0) return messages;
-
-    const admins = await this.prisma.adminMember.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, username: true },
-    });
-    const usernames = new Map(
-      admins.map((admin) => [admin.id, admin.username]),
-    );
-
-    return messages.map((message) => ({
-      ...message,
-      sentByAdminId: message.sentByAdminId
-        ? (usernames.get(message.sentByAdminId) ?? null)
-        : null,
-    }));
+  ) {
+    return withAdminNames(this.prisma, messages);
   }
 
   /**
@@ -433,14 +410,20 @@ export class LineWebhookService {
     });
     if (message)
       return (
-        await this.withMediaUrls(await this.withAdminUsernames([message]))
+        await this.withMediaUrls(await this.withAdminSenders([message]))
       )[0];
     const current = await this.prisma.lineDelivery.findUniqueOrThrow({
       where: { id: delivery.id },
     });
+    const [sender] = await withAdminNames(this.prisma, [
+      { sentByAdminId: current.adminMemberId },
+    ]);
     return {
       id: current.id,
       deliveryId: current.id,
+      sender: 'ADMIN',
+      sentByAdminId: sender.sentByAdminId,
+      sentByAdminName: sender.sentByAdminName,
       // Same values as LineChatHistory.messageType.
       messageType: current.mediaUrl ? 'IMAGE' : 'TEXT',
       text: current.mediaUrl ? null : current.text,
