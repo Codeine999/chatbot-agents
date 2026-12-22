@@ -138,6 +138,8 @@ export function decideFromRetrieval(
   label?: KnowledgeLabel,
 ): RouteDecision | null {
   const { fallbackReason } = retrieval;
+  // What the search ran on: the pre-search rewrite, else the customer's text.
+  const resolvedQuery = retrieval.searchQuery ?? input;
 
   if (retrieval.product) {
     return {
@@ -146,7 +148,7 @@ export function decideFromRetrieval(
       confidence: 0,
       source: 'DATABASE',
       retrieval,
-      resolvedQuery: input,
+      resolvedQuery,
       reason: `product plan ${retrieval.product.plan.mode}`,
     };
   }
@@ -189,7 +191,7 @@ export function decideFromRetrieval(
       confidence: label?.confidence ?? 0,
       source: label?.source ?? retrievalSource(retrieval),
       reason: `knowledge retrieval selected ${retrieval.route}`,
-      resolvedQuery: input,
+      resolvedQuery,
       retrieval,
     };
   }
@@ -202,7 +204,7 @@ export function decideFromRetrieval(
           confidence: 0,
           source: 'AI',
           reason: 'product planner classified KNOWLEDGE',
-          resolvedQuery: input,
+          resolvedQuery,
           retrieval,
         }
       : {

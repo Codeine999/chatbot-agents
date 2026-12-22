@@ -126,6 +126,70 @@ describe('historyBefore', () => {
     expect(old).toEqual([]);
   });
 
+  describe('limits for the query rewrite', () => {
+    const THIRTY_MIN = 30 * 60_000;
+    const rows = (...older: StoredRow[]) => [
+      row('USER', 'ราคา', 100, { id: 'cur' }),
+      ...older,
+    ];
+
+    it('measures the window from the message being answered, not from the newest older line', () => {
+      // The nearest older line is 40 minutes before "ราคา": another visit.
+      expect(
+        historyBefore(rows(row('USER', 'รถไปภูเก็ตมีรอบไหนบ้าง', 60)), 'cur', {
+          windowMs: THIRTY_MIN,
+        }),
+      ).toEqual([]);
+
+      const lines = historyBefore(
+        rows(
+          row('AI', 'ออก 08.00 ค่ะ', 99),
+          row('USER', 'รถไปภูเก็ตมีรอบไหนบ้าง', 70),
+          // 32 minutes before: past the window, and so is everything older.
+          row('USER', 'เมื่อวานถามเรื่องกระบี่', 68),
+          row('USER', 'ก่อนหน้านั้นอีก', 69 - 1),
+        ),
+        'cur',
+        { windowMs: THIRTY_MIN },
+      );
+      expect(said(lines)).toEqual([
+        ['customer', 'รถไปภูเก็ตมีรอบไหนบ้าง'],
+        ['bot', 'ออก 08.00 ค่ะ'],
+      ]);
+    });
+
+    it('never reads rows from before the context was cleared', () => {
+      const lines = historyBefore(
+        rows(
+          row('AI', 'เลือกเมนูได้เลยค่ะ', 98),
+          // The reset is stored at the moment of the clear, after this reply.
+          row('USER', 'รถไปภูเก็ตมีรอบไหนบ้าง', 96),
+          row('USER', 'ขอรายการเมนู', 95),
+        ),
+        'cur',
+        { since: at(97).getTime() },
+      );
+
+      expect(said(lines)).toEqual([['bot', 'เลือกเมนูได้เลยค่ะ']]);
+    });
+
+    it('keeps at most the requested number of lines, newest first kept', () => {
+      const many = Array.from({ length: 9 }, (_, i) =>
+        row('USER', `ข้อความ ${i}`, 99 - i),
+      );
+      const lines = historyBefore(rows(...many), 'cur', { maxLines: 6 });
+
+      expect(lines).toHaveLength(6);
+      expect(lines.at(-1)?.text).toBe('ข้อความ 0');
+    });
+
+    it('uses the old six hours and eight lines when no limit is given', () => {
+      expect(
+        historyBefore(rows(row('USER', 'ผ่านมาสองชั่วโมง', 100 - 120)), 'cur'),
+      ).toHaveLength(1);
+    });
+  });
+
   it('redacts personal data the customer typed', () => {
     const [line] = historyBefore(
       [
@@ -234,6 +298,44 @@ describe('ConversationHistoryService', () => {
     // The registration reply and the form before it are cut.
     expect(lines).toEqual([]);
     expect(m.channelAnchor).not.toHaveBeenCalled();
+  });
+
+  it('asks the database only for rows inside the window and after the last context reset', async () => {
+    const m = prismaWith();
+    const service = new ConversationHistoryService(m.prisma);
+    const rowsFrom = (call: number) =>
+      (
+        m.lineRows.mock.calls[call] as unknown as [
+          { where: { createdAt: { gte: Date } }; take: number },
+        ]
+      )[0];
+
+    await service.recent({
+      conversationId: 'c1',
+      turnId: 'evt-1',
+      windowMs: 30 * 60_000,
+    });
+    // The anchor is at minute 2: thirty minutes before it.
+    expect(rowsFrom(0).where.createdAt.gte).toEqual(
+      new Date(at(2).getTime() - 30 * 60_000),
+    );
+
+    await service.recent({
+      conversationId: 'c1',
+      turnId: 'evt-1',
+      windowMs: 30 * 60_000,
+      since: at(1).getTime(),
+    });
+    // A reset later than the window start wins, and the reset row itself is out.
+    expect(rowsFrom(1).where.createdAt.gte).toEqual(
+      new Date(at(1).getTime() + 1),
+    );
+
+    await service.recent({ conversationId: 'c1', turnId: 'evt-1' });
+    // Nothing asked for: the six hours clarify has always used.
+    expect(rowsFrom(2).where.createdAt.gte).toEqual(
+      new Date(at(2).getTime() - 6 * 3600_000),
+    );
   });
 
   it('finds a Facebook message by the id in its turn id and skips unsent replies', async () => {

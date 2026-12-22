@@ -10,10 +10,25 @@ import { parseMenuPostback } from '../../../shared/richMenu/menu-postback';
 import {
   ChatContextMessage,
   KnowledgeRetrievalResult,
+  LowConfidenceAnalysis,
+  PreSearchHistory,
+  PreSearchHook,
+  PreSearchOutcome,
   RetrievalFallbackReason,
   RoomStateContext,
   RouteDecision,
 } from '../../../shared/contracts/chat.types';
+import type { ChatChannelKind } from '../../../shared/channel/channel-kinds';
+import {
+  ConversationHistoryService,
+  type ConversationLine,
+} from '../context/conversation-history.service';
+import { linesFromContext } from '../answer/clarify/clarify-prompt';
+import {
+  DEFAULT_QUERY_REWRITE_CONFIG,
+  readQueryRewriteConfig,
+  type QueryRewriteConfig,
+} from '../state/query-rewrite.config';
 import { fromRule } from './utils/intent.utils';
 import {
   logBlock,
@@ -40,11 +55,32 @@ import {
 
 /** Enough of the ranking curve to see a tie; [Retrieval] holds the full list. */
 const MAX_LOGGED_SCORES = 5;
+/** Three customer turns: what a follow-up can refer to. */
+const PRE_SEARCH_MAX_LINES = 6;
+
+/** The same history, as chat messages the answer model can also read. */
+function contextMessageOf(line: ConversationLine): ChatContextMessage {
+  return {
+    role: line.speaker === 'customer' ? 'user' : 'assistant',
+    // A staff reply is the shop speaking, but not the assistant's own words.
+    text: line.speaker === 'admin' ? `แอดมิน: ${line.text}` : line.text,
+    source:
+      line.speaker === 'customer'
+        ? 'USER'
+        : line.speaker === 'admin'
+          ? 'SYSTEM'
+          : 'AI',
+    createdAt: line.at,
+  };
+}
+
+type UnderstoodTurn = Extract<PreSearchOutcome, { status: 'OK' }>;
 
 @Injectable()
 export class IntentRouterService {
   private readonly logger = new Logger(IntentRouterService.name);
   private readonly turnUnderstanding: TurnUnderstandingConfig;
+  private readonly queryRewrite: QueryRewriteConfig;
 
   constructor(
     private readonly ruleIntentService: RuleIntentService,
@@ -53,10 +89,14 @@ export class IntentRouterService {
     private readonly richMenuReplies: RichMenuReplyCacheService,
     @Optional() private readonly decisionTrace?: DecisionTraceService,
     @Optional() config?: ConfigService,
+    @Optional() private readonly history?: ConversationHistoryService,
   ) {
     this.turnUnderstanding = config
       ? readTurnUnderstandingConfig(config)
       : DEFAULT_TURN_UNDERSTANDING_CONFIG;
+    this.queryRewrite = config
+      ? readQueryRewriteConfig(config)
+      : DEFAULT_QUERY_REWRITE_CONFIG;
   }
 
   async resolve(
@@ -72,6 +112,10 @@ export class IntentRouterService {
       handoffPending?: boolean;
       /** Lazy ask-back check invoked only when the prior turn was clarifying. */
       isAskBackEnabled?: () => Promise<boolean> | boolean;
+      /** Where the turn came from; absent means LINE. */
+      channel?: ChatChannelKind;
+      /** Back-office preview: no stored room, the Redis context is the history. */
+      preview?: boolean;
     },
   ): Promise<RouteDecision> {
     const {
@@ -86,6 +130,8 @@ export class IntentRouterService {
       meta,
       handoffPending,
       isAskBackEnabled,
+      channel,
+      preview,
     } = params;
 
     this.logger.debug(
@@ -131,7 +177,7 @@ export class IntentRouterService {
       confidence: rule.confidence,
       reason: rule.reason ?? null,
     });
-    
+
     this.decisionTrace?.note('gate', {
       verdict: gate.kind,
       inRegister,
@@ -142,7 +188,21 @@ export class IntentRouterService {
 
     if (gate.kind === 'DECIDE') return this.logDecision(input, gate.decision);
 
-    // 3. Retrieval owns cache -> DB -> embedding.
+    // 3. Retrieval owns cache -> DB -> embedding. When the room has history it
+    // may first ask the model to make the message searchable alone.
+    const preSearch = this.preSearch({
+      userId,
+      lineMemberId,
+      conversationId,
+      turnId,
+      recentMessages,
+      channel,
+      preview,
+      meta,
+      handoffPending,
+      // Registration input is form data, not a question to rewrite.
+      enabled: this.queryRewrite.enabled && !inRegister,
+    });
     const retrieval = await this.knowledgeRetrievalService.retrieve(input, {
       userId,
       lineMemberId,
@@ -151,10 +211,19 @@ export class IntentRouterService {
       recentMessages,
       disableProduct: inRegister,
       isAskBackEnabled,
+      ...(preSearch.hook ? { understand: preSearch.hook } : {}),
     });
+    const outcome = preSearch.outcome();
+    const understood = outcome?.status === 'OK' ? outcome : undefined;
 
     const decision = decideFromRetrieval(retrieval, input, gate.label);
-    if (decision) return this.logDecision(input, decision, retrieval);
+    if (decision) {
+      return this.logDecision(
+        input,
+        this.withSharedHistory(decision, understood),
+        retrieval,
+      );
+    }
 
     // 4. Low confidence: the classifier decides BUSINESS vs GENERAL.
     return this.resolveLowConfidence({
@@ -165,6 +234,7 @@ export class IntentRouterService {
       input,
       recentMessages,
       retrieval,
+      understood,
       fallbackReason: retrieval.fallbackReason,
       roomState: roomStateOf(
         handoffPending,
@@ -173,6 +243,115 @@ export class IntentRouterService {
         this.turnUnderstanding.limits.adminActiveWindowSec,
       ),
     });
+  }
+
+  /**
+   * The hook retrieval calls (at most once) to rewrite the message from the
+   * room's history, and a way to read what it found afterwards. No hook when
+   * the feature is off: the search is then exactly what it was.
+   *
+   * The history comes from the database, the record the inbox shows: it holds
+   * the turns that fell back, which the Redis context never keeps, and it is
+   * cut at the customer's message, the window and the last context reset.
+   */
+  private preSearch(params: {
+    userId: string;
+    lineMemberId?: string;
+    conversationId?: string;
+    turnId?: string;
+    recentMessages: readonly ChatContextMessage[];
+    channel?: ChatChannelKind;
+    preview?: boolean;
+    meta?: TurnMeta;
+    handoffPending?: boolean;
+    enabled: boolean;
+  }): { hook?: PreSearchHook; outcome: () => PreSearchOutcome | undefined } {
+    let outcome: PreSearchOutcome | undefined;
+    if (!params.enabled) return { outcome: () => undefined };
+
+    let running: Promise<PreSearchOutcome> | undefined;
+    const hook: PreSearchHook = (input) =>
+      (running ??= this.understandBeforeSearch(input, params).then(
+        (result) => (outcome = result),
+      ));
+    return { hook, outcome: () => outcome };
+  }
+
+  private async understandBeforeSearch(
+    input: string,
+    params: {
+      userId: string;
+      lineMemberId?: string;
+      conversationId?: string;
+      turnId?: string;
+      recentMessages: readonly ChatContextMessage[];
+      channel?: ChatChannelKind;
+      preview?: boolean;
+      meta?: TurnMeta;
+      handoffPending?: boolean;
+    },
+  ): Promise<PreSearchOutcome> {
+    const { userId, lineMemberId, conversationId, turnId } = params;
+    let history: PreSearchHistory;
+    if (params.preview) {
+      // No stored room: the simulated customer's Redis context is all there is.
+      history = {
+        source: 'CONTEXT',
+        messages: linesFromContext(params.recentMessages)
+          .slice(-PRE_SEARCH_MAX_LINES)
+          .map(contextMessageOf),
+      };
+    } else {
+      // A room the database cannot answer for has no history to rewrite from;
+      // Redis may still hold a context that was cleared in the database's view.
+      const lines =
+        (await this.history?.recent({
+          channel: params.channel,
+          conversationId,
+          turnId,
+          windowMs: this.queryRewrite.windowSec * 1000,
+          since: params.meta?.contextResetAt,
+          maxLines: PRE_SEARCH_MAX_LINES,
+        })) ?? [];
+      history = { source: 'DATABASE', messages: lines.map(contextMessageOf) };
+    }
+    if (!history.messages.some((message) => message.role === 'user')) {
+      return { status: 'SKIPPED', reason: 'NO_HISTORY' };
+    }
+
+    const result = await this.aiIntentClassifierService.understandBeforeSearch(
+      input,
+      {
+        userId,
+        lineMemberId,
+        conversationId,
+        turnId,
+        recentMessages: history.messages,
+        // Only whether staff are awaited: the other room state is clock-derived
+        // and would give a retry a new billing key.
+        ...(params.handoffPending
+          ? { roomState: { waitingForStaff: true } }
+          : {}),
+      },
+    );
+    return result.status === 'OK'
+      ? { status: 'OK', understanding: result.understanding, history }
+      : { status: 'FAILED', reason: result.reason, history };
+  }
+
+  /** The answer model reads the history the rewrite read, not a different one. */
+  private withSharedHistory(
+    decision: RouteDecision,
+    understood: UnderstoodTurn | undefined,
+  ): RouteDecision {
+    if (
+      !understood ||
+      (decision.action !== 'ANSWER_KNOWLEDGE' &&
+        decision.action !== 'GENERAL_QUESTION')
+    ) {
+      return decision;
+    }
+    return { ...decision, contextMessages: understood.history.messages };
   }
 
   /**
@@ -218,6 +397,11 @@ export class IntentRouterService {
       input: string;
       recentMessages?: readonly ChatContextMessage[];
       retrieval?: KnowledgeRetrievalResult;
+      /**
+       * The pre-search rewrite already classified this turn and the search ran
+       * on its question: no second call, no second search.
+       */
+      understood?: UnderstoodTurn;
       fallbackReason?: RetrievalFallbackReason;
       roomState?: RoomStateContext;
     },
@@ -227,34 +411,51 @@ export class IntentRouterService {
       input,
       recentMessages = [],
       retrieval,
+      understood,
       fallbackReason,
       roomState,
       lineMemberId,
       conversationId,
       turnId,
     } = params;
-    this.decisionTrace?.enter('classifier');
-    const analysis = await this.aiIntentClassifierService.classifyLowConfidence(
-      input,
-      {
-        userId,
-        lineMemberId,
-        conversationId,
-        turnId,
-        recentMessages,
-        ...(roomState ? { roomState } : {}),
-      },
-    );
+    const shared = understood
+      ? { contextMessages: understood.history.messages }
+      : {};
+    let analysis: LowConfidenceAnalysis;
+    if (understood) {
+      analysis = {
+        classification: understood.understanding.classification,
+        confidence: understood.understanding.confidence,
+      };
+      this.decisionTrace?.note('classifier', {
+        reusedPreSearch: true,
+        classification: analysis.classification,
+        selectedEvidence: retrieval?.selectedItems.length ?? 0,
+      });
+    } else {
+      this.decisionTrace?.enter('classifier');
+      analysis = await this.aiIntentClassifierService.classifyLowConfidence(
+        input,
+        {
+          userId,
+          lineMemberId,
+          conversationId,
+          turnId,
+          recentMessages,
+          ...(roomState ? { roomState } : {}),
+        },
+      );
 
-    this.decisionTrace?.note('classifier', {
-      classification: analysis.classification,
-      confidence: analysis.confidence,
-      reason: analysis.reason ?? null,
-      failed: analysis.failed ?? false,
-      selectedEvidence: retrieval?.selectedItems.length ?? 0,
-      standaloneQuery: analysis.standaloneQuery ?? null,
-      questions: analysis.questions ?? [],
-    });
+      this.decisionTrace?.note('classifier', {
+        classification: analysis.classification,
+        confidence: analysis.confidence,
+        reason: analysis.reason ?? null,
+        failed: analysis.failed ?? false,
+        selectedEvidence: retrieval?.selectedItems.length ?? 0,
+        standaloneQuery: analysis.standaloneQuery ?? null,
+        questions: analysis.questions ?? [],
+      });
+    }
 
     if (analysis.classification === 'GENERAL') {
       return this.logDecision(
@@ -266,6 +467,7 @@ export class IntentRouterService {
           source: 'AI',
           reason: 'low-confidence retrieval classified as GENERAL',
           fallbackReason,
+          ...shared,
         },
         retrieval,
       );
@@ -273,10 +475,12 @@ export class IntentRouterService {
 
     // The classifier also rewrote a follow-up ("แล้วราคาล่ะ") into a question
     // that can be searched alone. Search once more with it and ground the
-    // answer on whichever result has the stronger evidence.
+    // answer on whichever result has the stronger evidence. (Already done by
+    // the pre-search rewrite when `understood`: the search ran on that question.)
     let evidence = retrieval;
-    let resolvedQuery = input;
-    const rewritten = analysis.failed ? undefined : analysis.standaloneQuery;
+    let resolvedQuery = retrieval?.searchQuery ?? input;
+    const rewritten =
+      understood || analysis.failed ? undefined : analysis.standaloneQuery;
     if (rewritten && normalizeText(rewritten) !== normalizeText(input)) {
       const second = await this.knowledgeRetrievalService.retrieve(rewritten, {
         userId,
@@ -328,6 +532,7 @@ export class IntentRouterService {
           reason: 'low-confidence candidates classified as BUSINESS',
           resolvedQuery,
           retrieval: evidence,
+          ...shared,
         },
         evidence,
       );

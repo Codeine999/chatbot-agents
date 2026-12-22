@@ -23,6 +23,7 @@ import {
   ChatContextMessage,
   KnowledgeItem,
   KnowledgeRetrievalResult,
+  PreSearchHook,
 } from '../../shared/contracts/chat.types';
 import { AnswerPatternCacheService } from './answer-pattern-cache.service';
 import { AnswerPatternService } from './answer-pattern.service';
@@ -33,7 +34,10 @@ import {
   hasOpenClarifyingAssistant,
   resolveRetrievalQuery,
 } from './retrieval-query-planner.service';
-import { FOLLOW_UP } from './utils/follow-up-patterns';
+import {
+  FOLLOW_UP,
+  STANDALONE_QUESTION_MARKER,
+} from './utils/follow-up-patterns';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CommerceScopeService } from '../commerce/commerce-scope.service';
 import {
@@ -71,7 +75,24 @@ type RetrievalContext = LineAiUsageContext &
     forceGrounded?: boolean;
     /** Lazy check invoked only when the prior turn was a clarifying question. */
     isAskBackEnabled?: () => Promise<boolean> | boolean;
+    /**
+     * Rewrites the message from the room's history before the legacy search.
+     * Absent (flag off, or a caller that already has a standalone question):
+     * the search is exactly what it was.
+     */
+    understand?: PreSearchHook;
   }>;
+
+/** What the pre-search step decided for the legacy search. */
+type PreSearchStep =
+  /** Search `query`; `rewritten` is false when the message already stood alone. */
+  | Readonly<{ kind: 'USE'; query: string; rewritten: boolean }>
+  /** The message points at one of several things in the history. */
+  | Readonly<{ kind: 'MISSING' }>
+  /** Not used: the search runs on the message through the query resolver. */
+  | Readonly<{ kind: 'NONE' }>;
+
+const NO_PRE_SEARCH: PreSearchStep = { kind: 'NONE' };
 
 @Injectable()
 export class KnowledgeRetrievalService {
@@ -140,23 +161,34 @@ export class KnowledgeRetrievalService {
   ): Promise<KnowledgeRetrievalResult> {
     // The product gate may need the legacy result first; compute (and bill) it once.
     this.decisionTrace?.enter('retrieval');
-    let legacy: Promise<KnowledgeRetrievalResult> | undefined;
+    // The product gate reads the history itself, so what it asks of the legacy
+    // search is always the customer's own text: a rewrite it may then discard
+    // would cost a call for nothing.
+    const { understand, ...plain } = context;
+    let rawLegacy: Promise<KnowledgeRetrievalResult> | undefined;
+    const runRawLegacy = () =>
+      (rawLegacy ??= this.matchKnowledgePipeline(message, plain));
+    // The search that answers: rewrites first, unless the product gate already
+    // ran the raw one (then that result stands, as it always did).
+    let understoodLegacy: Promise<KnowledgeRetrievalResult> | undefined;
     const runLegacy = () =>
-      (legacy ??= this.matchKnowledgePipeline(message, context));
+      rawLegacy || !understand
+        ? runRawLegacy()
+        : (understoodLegacy ??= this.matchKnowledgePipeline(message, context));
     const product = !context.disableProduct
       ? await this.products?.retrieveProduct(
           message,
-          context,
+          plain,
           (query, embedding, forceGrounded) =>
             this.matchKnowledgePipeline(query, {
-              ...context,
+              ...plain,
               turnId: context.turnId
                 ? `product-policy:${context.turnId}`
                 : undefined,
               embedding,
               forceGrounded,
             }),
-          runLegacy,
+          runRawLegacy,
         )
       : undefined;
     const result = product ?? (await runLegacy());
@@ -206,22 +238,54 @@ export class KnowledgeRetrievalService {
     }
   }
 
+  /** The legacy search; names the question it ran on when the model rewrote it. */
   private async matchKnowledgePipeline(
     message: string,
     context: RetrievalContext = {},
   ): Promise<KnowledgeRetrievalResult> {
+    const search: { rewrittenTo?: string } = {};
+    const result = await this.runLegacyPipeline(message, context, search);
+    return search.rewrittenTo
+      ? { ...result, searchQuery: search.rewrittenTo }
+      : result;
+  }
+
+  private async runLegacyPipeline(
+    message: string,
+    context: RetrievalContext,
+    search: { rewrittenTo?: string },
+  ): Promise<KnowledgeRetrievalResult> {
     const redacted = redactPii(message);
     const recentMessages = context.recentMessages ?? [];
-    const askBackEnabled =
-      context.isAskBackEnabled && hasOpenClarifyingAssistant(recentMessages)
-        ? await context.isAskBackEnabled()
-        : false;
-    const resolved = resolveRetrievalQuery(
-      redacted,
-      recentMessages,
-      FOLLOW_UP.test(redacted) ? await this.entityMarkers() : undefined,
-      askBackEnabled ? { askBackEnabled: true } : undefined,
-    );
+    const step = context.understand
+      ? await this.preSearch(message, redacted, recentMessages, context)
+      : NO_PRE_SEARCH;
+
+    if (step.kind === 'MISSING') {
+      return retrievalResult(
+        [],
+        [],
+        'LOW_CONFIDENCE',
+        'MISSING_USER_INFORMATION',
+      );
+    }
+
+    let resolved: { query: string; missingReference: boolean };
+    if (step.kind === 'USE') {
+      resolved = { query: step.query, missingReference: false };
+      if (step.rewritten) search.rewrittenTo = step.query;
+    } else {
+      const askBackEnabled =
+        context.isAskBackEnabled && hasOpenClarifyingAssistant(recentMessages)
+          ? await context.isAskBackEnabled()
+          : false;
+      resolved = resolveRetrievalQuery(
+        redacted,
+        recentMessages,
+        FOLLOW_UP.test(redacted) ? await this.entityMarkers() : undefined,
+        askBackEnabled ? { askBackEnabled: true } : undefined,
+      );
+    }
 
     if (resolved.missingReference) {
       return retrievalResult(
@@ -239,6 +303,7 @@ export class KnowledgeRetrievalService {
       this.decisionTrace?.note('retrieval', {
         query,
         rewritten: query !== redacted.trim(),
+        ...(step.kind === 'USE' && step.rewritten ? { by: 'pre-search' } : {}),
       });
       this.logger.debug(
         logBlock('Retrieval', [
@@ -377,6 +442,107 @@ export class KnowledgeRetrievalService {
           'LOW_CONFIDENCE',
           'BELOW_MIN_VECTOR_SIMILARITY',
         );
+  }
+
+  /**
+   * Whether the model rewrites this message before the search, and with what.
+   * Everything that can decide without a call does so first: a stored exact
+   * question (a bare "ราคา" is never one, see BROAD_DIRECT_QUERIES), a number
+   * answering the bot's own question, and a reply to an open clarifying
+   * question each keep their existing path. A failed rewrite is never an
+   * error: the customer's own text is searched as before.
+   */
+  private async preSearch(
+    message: string,
+    redacted: string,
+    recentMessages: readonly ChatContextMessage[],
+    context: RetrievalContext,
+  ): Promise<PreSearchStep> {
+    const { understand } = context;
+    if (!understand || context.forceGrounded) return NO_PRE_SEARCH;
+
+    const skip = (skipReason: string): PreSearchStep => {
+      this.decisionTrace?.note('classifier', {
+        phase: 'PRE_SEARCH',
+        skipReason,
+      });
+      return NO_PRE_SEARCH;
+    };
+
+    if (/^\d+(?:[.,]\d+)?$/u.test(redacted)) return skip('NUMERIC');
+    if (
+      hasOpenClarifyingAssistant(recentMessages) &&
+      !STANDALONE_QUESTION_MARKER.test(redacted)
+    ) {
+      return skip('OPEN_CLARIFY');
+    }
+
+    // The same first read the search does; only an unchanged message can be DIRECT.
+    if (redacted.trim() === message.trim()) {
+      try {
+        const snapshot = this.cache.snapshot();
+        const cached = this.patterns
+          .findMatchesFromPatterns(
+            redacted,
+            snapshot?.patterns ?? this.cache.getAll(),
+            'CACHE',
+          )
+          .filter((item) => this.eligible(item));
+        if (this.directResult(cached)) return skip('DIRECT');
+      } catch {
+        // The search reads it again and reports the failure.
+        return skip('CACHE_ERROR');
+      }
+    }
+
+    // The model call is the classifier's stage; what follows is retrieval again.
+    this.decisionTrace?.enter('classifier');
+    let outcome: Awaited<ReturnType<PreSearchHook>>;
+    try {
+      outcome = await understand(redacted);
+    } finally {
+      this.decisionTrace?.enter('retrieval');
+    }
+
+    if (outcome.status === 'SKIPPED') return skip(outcome.reason);
+    const historyLines = outcome.history.messages.length;
+    const historySource = outcome.history.source;
+    if (outcome.status === 'FAILED') {
+      // Not `failed`: the decision log reads that key as a failed classifier.
+      this.decisionTrace?.note('classifier', {
+        phase: 'PRE_SEARCH',
+        preSearchFailed: true,
+        failReason: outcome.reason,
+        historyLines,
+        historySource,
+      });
+      return NO_PRE_SEARCH;
+    }
+
+    const { understanding } = outcome;
+    const rewritten =
+      normalizeText(understanding.standaloneQuery) !== normalizeText(redacted);
+    this.decisionTrace?.note('classifier', {
+      phase: 'PRE_SEARCH',
+      classification: understanding.classification,
+      confidence: understanding.confidence,
+      ambiguousReference: understanding.ambiguousReference,
+      rewritten,
+      historyLines,
+      historySource,
+    });
+
+    if (
+      understanding.ambiguousReference &&
+      understanding.classification === 'BUSINESS'
+    ) {
+      return { kind: 'MISSING' };
+    }
+    return {
+      kind: 'USE',
+      query: rewritten ? understanding.standaloneQuery : redacted,
+      rewritten,
+    };
   }
 
   private directResult(

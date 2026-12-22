@@ -27,6 +27,15 @@ const MAX_LINE_CHARACTERS = 500;
 const ANCHOR_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
+/** How far back and how many lines a caller wants; defaults suit clarify. */
+export type HistoryLimits = Readonly<{
+  /** Window measured from the current message's row, not from the clock. */
+  windowMs?: number;
+  /** Rows at or before this time (epoch ms) belong to a context that was cleared. */
+  since?: number;
+  maxLines?: number;
+}>;
+
 export type StoredRow = Readonly<{
   id: string;
   sender: 'USER' | 'ADMIN' | 'AI' | 'SYSTEM';
@@ -70,14 +79,21 @@ export class ConversationHistoryService {
    * found, or the read fails: history is optional and the caller falls back
    * to the Redis context.
    */
-  async recent(params: {
-    channel?: ChatChannelKind;
-    conversationId?: string;
-    turnId?: string;
-  }): Promise<ConversationLine[]> {
+  async recent(
+    params: {
+      channel?: ChatChannelKind;
+      conversationId?: string;
+      turnId?: string;
+    } & HistoryLimits,
+  ): Promise<ConversationLine[]> {
     const { conversationId, turnId } = params;
     if (!conversationId || !turnId) return [];
     const channel = params.channel ?? 'LINE';
+    const limits: HistoryLimits = {
+      windowMs: params.windowMs,
+      since: params.since,
+      maxLines: params.maxLines,
+    };
 
     try {
       const line = CHANNEL_KINDS[channel].store === 'line';
@@ -86,9 +102,9 @@ export class ConversationHistoryService {
         : await this.channelAnchor(channel, conversationId, turnId);
       if (!anchor) return [];
       const rows = line
-        ? await this.lineRows(conversationId, anchor)
-        : await this.channelRows(conversationId, anchor);
-      return historyBefore(rows, anchor.id);
+        ? await this.lineRows(conversationId, anchor, limits)
+        : await this.channelRows(conversationId, anchor, limits);
+      return historyBefore(rows, anchor.id, limits);
     } catch (error) {
       this.logger.warn(
         `failed to read history for conversation=${conversationId}: ${error instanceof Error ? error.name : 'unknown'}`,
@@ -132,13 +148,14 @@ export class ConversationHistoryService {
   private async lineRows(
     conversationId: string,
     anchor: Anchor,
+    limits: HistoryLimits,
   ): Promise<StoredRow[]> {
     const rows = await this.prisma.lineChatHistory.findMany({
       where: {
         conversationId,
         source: 'LIVE',
         createdAt: {
-          gte: new Date(anchor.createdAt.getTime() - WINDOW_MS),
+          gte: new Date(windowStart(anchor, limits)),
           lte: anchor.createdAt,
         },
       },
@@ -179,12 +196,13 @@ export class ConversationHistoryService {
   private async channelRows(
     conversationId: string,
     anchor: Anchor,
+    limits: HistoryLimits,
   ): Promise<StoredRow[]> {
     const rows = await this.prisma.channelMessage.findMany({
       where: {
         conversationId,
         createdAt: {
-          gte: new Date(anchor.createdAt.getTime() - WINDOW_MS),
+          gte: new Date(windowStart(anchor, limits)),
           lte: anchor.createdAt,
         },
       },
@@ -213,15 +231,21 @@ export class ConversationHistoryService {
 export function historyBefore(
   newestFirst: readonly StoredRow[],
   anchorId: string,
+  limits: HistoryLimits = {},
 ): ConversationLine[] {
   const index = newestFirst.findIndex((row) => row.id === anchorId);
   if (index < 0) return [];
   const anchorAt = newestFirst[index].createdAt.getTime();
+  const windowMs = limits.windowMs ?? WINDOW_MS;
+  const maxLines = limits.maxLines ?? MAX_LINES;
 
   const kept: StoredRow[] = [];
   for (const row of newestFirst.slice(index + 1)) {
-    if (kept.length >= MAX_LINES) break;
-    if (anchorAt - row.createdAt.getTime() > WINDOW_MS) break;
+    if (kept.length >= maxLines) break;
+    if (anchorAt - row.createdAt.getTime() > windowMs) break;
+    if (limits.since !== undefined && row.createdAt.getTime() <= limits.since) {
+      break;
+    }
     if (row.registration) break;
     if (row.undelivered || textOf(row) === undefined) continue;
     kept.push(row);
@@ -233,6 +257,15 @@ export function historyBefore(
     .map((row) => row.text ?? '')
     .join('\n');
   return kept.map((row) => toLine(row, customerText)).reverse();
+}
+
+/** Earliest row time a query needs: the window, or just after a context reset. */
+function windowStart(anchor: Anchor, limits: HistoryLimits): number {
+  const fromWindow =
+    anchor.createdAt.getTime() - (limits.windowMs ?? WINDOW_MS);
+  return limits.since === undefined
+    ? fromWindow
+    : Math.max(fromWindow, limits.since + 1);
 }
 
 function textOf(row: StoredRow): string | undefined {

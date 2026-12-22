@@ -95,7 +95,57 @@ export type KnowledgeRetrievalResult = Readonly<{
   product?: ProductWorkflow;
   /** The product planner already classified this turn as a store question. */
   plannerIntent?: 'KNOWLEDGE';
+  /**
+   * The question the legacy search actually ran on when it differs from the
+   * customer's text (the pre-search rewrite). Absent: the text itself.
+   */
+  searchQuery?: string;
 }>;
+
+/** What the pre-search rewrite decided about the latest message. */
+export type PreSearchUnderstanding = Readonly<{
+  classification: LowConfidenceClassification;
+  confidence: number;
+  /** The latest message made searchable alone; the message itself when it already is. */
+  standaloneQuery: string;
+  /** It refers to one thing but the history names several and does not say which. */
+  ambiguousReference: boolean;
+}>;
+
+/** Why a rewrite was not usable; the search then runs on the customer's text. */
+export type PreSearchFailReason =
+  | 'PARSE'
+  | 'LENGTH'
+  | 'EMPTY'
+  | 'TOO_LONG'
+  | 'TIMEOUT'
+  | 'PROVIDER'
+  | 'BUDGET';
+
+/** The history the rewrite read, kept so the answer model can read the same. */
+export type PreSearchHistory = Readonly<{
+  source: 'DATABASE' | 'CONTEXT';
+  messages: readonly ChatContextMessage[];
+}>;
+
+export type PreSearchOutcome =
+  | Readonly<{
+      status: 'OK';
+      understanding: PreSearchUnderstanding;
+      history: PreSearchHistory;
+    }>
+  | Readonly<{ status: 'SKIPPED'; reason: 'NO_HISTORY' }>
+  | Readonly<{
+      status: 'FAILED';
+      reason: PreSearchFailReason;
+      history: PreSearchHistory;
+    }>;
+
+/**
+ * Reads the room's history and asks the model once. Memoized per turn by the
+ * router; the retrieval service decides whether to call it at all.
+ */
+export type PreSearchHook = (input: string) => Promise<PreSearchOutcome>;
 
 export type RouteDecision = {
   action: ChatAction;
@@ -114,6 +164,11 @@ export type RouteDecision = {
    * the waiting notice at most once per cooldown.
    */
   handoffAnchor?: true;
+  /**
+   * The history the pre-search rewrite read. The answer model gets the same
+   * lines, so it and the search see one conversation. Absent: Redis context.
+   */
+  contextMessages?: readonly ChatContextMessage[];
   /** Set by RICH_MENU_REPLY: the tenant-authored answer to send verbatim. */
   richMenuReply?: { key: string; label: string; replyText: string };
   /**

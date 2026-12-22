@@ -200,6 +200,8 @@ export class ChatbotService {
       meta,
       handoffPending: request.handoffPending,
       isAskBackEnabled: async () => (await loadTurnAskBack()).mode !== 'off',
+      channel,
+      preview,
     });
 
     this.decisionTrace?.route(decision);
@@ -277,7 +279,8 @@ export class ChatbotService {
       case 'GENERAL_QUESTION': {
         const result = await this.aiChatService.answerGeneral(input, {
           ...usage,
-          recentMessages,
+          // The history the search was rewritten from, when it was.
+          recentMessages: decision.contextMessages ?? recentMessages,
           ...(roomState ? { roomState } : {}),
         });
         const waiting = roomState?.waitingForStaff === true;
@@ -319,7 +322,8 @@ export class ChatbotService {
 
         const result = await this.aiChatService.answerKnowledge(input, {
           ...usage,
-          recentMessages,
+          // The history the search was rewritten from, when it was.
+          recentMessages: decision.contextMessages ?? recentMessages,
           ...(roomState ? { roomState } : {}),
           retrievalQuery: decision.resolvedQuery,
           retrieval: decision.retrieval,

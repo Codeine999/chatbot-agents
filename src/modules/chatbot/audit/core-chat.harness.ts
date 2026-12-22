@@ -319,6 +319,7 @@ export function buildHarness(options: HarnessOptions = {}) {
     menuCache,
     undefined,
     config,
+    options.history as ConversationHistoryService | undefined,
   );
   const aiChat = new AiChatService(prisma, retrieval, budget, provider, config);
 
