@@ -31,6 +31,12 @@ export type TurnMeta = Readonly<{
   lastAdminAt?: number;
   /** The last time the assistant told the customer that staff would come. */
   handoffNoticeAt?: number;
+  /**
+   * The last time the room's chat context was cleared (menu, cancel, register,
+   * a customer's handoff request, resume-bot). Messages up to then are another
+   * conversation as far as the query rewrite is concerned.
+   */
+  contextResetAt?: number;
 }>;
 
 /** The assistant's question as kept in TurnMeta and shown to the classifier. */
@@ -156,6 +162,26 @@ export class TurnMetaStore {
     }
   }
 
+  /**
+   * The room's chat context was cleared. Written after the clear on purpose:
+   * resume-bot deletes the whole hash first and this must survive it.
+   */
+  async markContextReset(conversationId: string): Promise<void> {
+    if (!conversationId) return;
+
+    const key = this.key(conversationId);
+    try {
+      await this.run(
+        this.redis
+          .multi()
+          .hset(key, { contextResetAt: String(Date.now()) })
+          .expire(key, this.ttlSec),
+      );
+    } catch (error) {
+      this.warn('markContextReset', conversationId, error);
+    }
+  }
+
   /** Resume-bot: the room starts over, like its chat context. */
   async clear(conversationId: string): Promise<void> {
     if (!conversationId) return;
@@ -194,6 +220,9 @@ export class TurnMetaStore {
       ...(time(raw.lastAdminAt) ? { lastAdminAt: time(raw.lastAdminAt) } : {}),
       ...(time(raw.handoffNoticeAt)
         ? { handoffNoticeAt: time(raw.handoffNoticeAt) }
+        : {}),
+      ...(time(raw.contextResetAt)
+        ? { contextResetAt: time(raw.contextResetAt) }
         : {}),
     };
   }

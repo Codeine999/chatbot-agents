@@ -611,6 +611,8 @@ export class ChannelInboxService {
     });
     await this.context.clear(conversationId);
     await this.turnMeta?.clear(conversationId);
+    // After the clear: the reset time must outlive it.
+    await this.turnMeta?.markContextReset(conversationId);
     // resume-bot leaves `done` as it is, so report what is stored now.
     const room = await this.prisma.channelConversation.findUnique({
       where: { id: conversationId },

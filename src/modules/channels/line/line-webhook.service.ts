@@ -483,6 +483,8 @@ export class LineWebhookService {
     });
     await this.loadContextService.clear(conversationId);
     await this.turnMeta?.clear(conversationId);
+    // After the clear: the reset time must outlive it.
+    await this.turnMeta?.markContextReset(conversationId);
     return { status: await this.statusOf(conversationId) };
   }
 

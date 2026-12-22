@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ChatbotService } from '../../chatbot/chatbot.service';
 import { LoadContextService } from '../../chatbot/context/load-context.service';
+import { TurnMetaStore } from '../../chatbot/state/turn-meta.store';
 import type {
   ChatContextMessage,
   ChatResponse,
@@ -25,6 +26,7 @@ export class MessageProcessorService {
     private readonly context: LoadContextService,
     private readonly turns: DecisionTurnRecorder,
     private readonly pipelineSwitch: PipelineSwitchService,
+    @Optional() private readonly turnMeta?: TurnMetaStore,
   ) {}
 
   async process<TEvent, TThread extends ConversationThread>(
@@ -85,6 +87,8 @@ export class MessageProcessorService {
     this.turns.replied(outcome, response);
     if (response.contextPolicy === 'CLEAR') {
       await this.context.clear(thread.conversationId);
+      // The query rewrite must not read across this point (see TurnMeta).
+      await this.turnMeta?.markContextReset(thread.conversationId);
     }
 
     const delivery = await adapter.saveReply(
