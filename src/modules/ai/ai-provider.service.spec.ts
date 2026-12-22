@@ -105,6 +105,28 @@ describe('AiProviderService.generateWith', () => {
     expect(generate).toHaveBeenCalledTimes(3);
   });
 
+  it('makes a single attempt when the caller sets its own timeout, so that timeout bounds the call', async () => {
+    const generate = jest
+      .fn()
+      .mockRejectedValue(new RetryableAiProviderException('timeout'));
+    const service = createService(generate, {
+      AI_PROVIDER_MAX_ATTEMPTS: 3,
+      AI_PROVIDER_RETRY_DELAY_MS: 1,
+    });
+
+    await expect(
+      service.generateWith('OPENROUTER', 'model-a', {
+        messages: [{ role: 'user', text: 'hi' }],
+        timeoutMs: 4000,
+      }),
+    ).rejects.toBeInstanceOf(RetryableAiProviderException);
+
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: 4000, model: 'model-a' }),
+    );
+  });
+
   it('skips the retry when the call already ate the reply-token window', async () => {
     const generate = jest.fn().mockImplementation(() => {
       // Simulate a slow attempt by pushing the clock past the retry budget.

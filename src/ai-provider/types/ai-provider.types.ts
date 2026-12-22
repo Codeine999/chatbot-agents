@@ -38,6 +38,13 @@ export type AiGenerateRequest = Readonly<{
   reasoningEffort?: AiReasoningEffort;
   /** Native JSON schema where supported; all callers still validate output. */
   responseJsonSchema?: Readonly<Record<string, unknown>>;
+  /**
+   * Give up after this long, instead of the adapter's default timeout. The
+   * provider service then makes a single attempt (no retry loop), so this is
+   * also the longest the call can take; the caller decides what to do on
+   * failure. Part of the request, so keep it constant per call site.
+   */
+  timeoutMs?: number;
 }>;
 
 export type AiProviderGenerateRequest = AiGenerateRequest &

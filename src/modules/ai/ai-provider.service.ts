@@ -92,8 +92,11 @@ export class AiProviderService {
   ): Promise<AiGenerateResponse> {
     const startedAt = Date.now();
     let lastError: unknown;
+    // A caller that sets its own timeout wants a bounded call: one attempt, so
+    // the timeout is also the longest the call can take.
+    const maxAttempts = request.timeoutMs !== undefined ? 1 : this.maxAttempts;
 
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
         return await provider.generate({ ...request, model });
       } catch (error) {
@@ -101,7 +104,7 @@ export class AiProviderService {
 
         const elapsedMs = Date.now() - startedAt;
         const canRetry =
-          attempt < this.maxAttempts &&
+          attempt < maxAttempts &&
           isRetryableAiProviderError(error) &&
           elapsedMs < this.retryBudgetMs;
 

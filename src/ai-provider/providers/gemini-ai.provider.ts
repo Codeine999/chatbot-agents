@@ -88,10 +88,12 @@ export class GeminiAiProvider implements AiProviderAdapter {
           maxOutputTokens:
             request.maxOutputTokens ?? defaultAiMaxOutputTokens(),
           httpOptions: {
-            timeout: Number(
-              this.configService.get<string>('GEMINI_REQUEST_TIMEOUT_MS') ??
-                DEFAULT_AI_REQUEST_TIMEOUT_MS,
-            ),
+            timeout:
+              request.timeoutMs ??
+              Number(
+                this.configService.get<string>('GEMINI_REQUEST_TIMEOUT_MS') ??
+                  DEFAULT_AI_REQUEST_TIMEOUT_MS,
+              ),
           },
         },
       });

@@ -90,10 +90,12 @@ export class OpenRouterProvider implements AiProviderAdapter {
       const client = new OpenAI({
         apiKey,
         baseURL: baseUrl,
-        timeout: Number(
-          this.configService.get<string>('OPEN_ROUTER_REQUEST_TIMEOUT_MS') ??
-            DEFAULT_AI_REQUEST_TIMEOUT_MS,
-        ),
+        timeout:
+          request.timeoutMs ??
+          Number(
+            this.configService.get<string>('OPEN_ROUTER_REQUEST_TIMEOUT_MS') ??
+              DEFAULT_AI_REQUEST_TIMEOUT_MS,
+          ),
         maxRetries: 0,
       });
 

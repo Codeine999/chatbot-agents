@@ -75,6 +75,28 @@ describe('OpenRouterProvider', () => {
     },
   );
 
+  it('gives the client the request timeout, else the configured one, and never retries itself', async () => {
+    await provider.generate({
+      model: 'anthropic/claude-haiku-5.5',
+      messages: [{ role: 'user', text: 'q' }],
+      timeoutMs: 4000,
+    });
+    const client = OpenAI as unknown as jest.Mock<
+      unknown,
+      [{ timeout: number; maxRetries: number }]
+    >;
+    expect(client.mock.calls[0][0]).toMatchObject({
+      timeout: 4000,
+      maxRetries: 0,
+    });
+
+    await provider.generate({
+      model: 'anthropic/claude-haiku-5.5',
+      messages: [{ role: 'user', text: 'q' }],
+    });
+    expect(client.mock.calls[1][0].timeout).not.toBe(4000);
+  });
+
   it('preserves temperature for other models and omits unrequested schema routing', async () => {
     await provider.generate({
       model: 'google/gemini-3.7-flash',
