@@ -5,6 +5,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 import OpenAI from 'openai';
 import { z } from 'zod';
 import type {
@@ -54,6 +55,7 @@ export class OpenRouterProvider implements AiProviderAdapter {
   readonly name = 'OPENROUTER' as const;
   private readonly logger = new Logger(OpenRouterProvider.name);
   private readonly defaultReasoningEffort: AiReasoningEffort | undefined;
+  private readonly promptCacheEnabled: boolean;
 
   constructor(private readonly configService: ConfigService) {
     // Applies only when the caller sets no effort. Unset keeps the model's
@@ -65,6 +67,15 @@ export class OpenRouterProvider implements AiProviderAdapter {
         configService.get<string>('OPEN_ROUTER_REASONING_EFFORT')?.trim() ||
           undefined,
       );
+    // On unless switched off: a rejected cache request would fail every reply.
+    this.promptCacheEnabled =
+      z
+        .enum(['on', 'off'])
+        .default('on')
+        .parse(
+          configService.get<string>('OPEN_ROUTER_PROMPT_CACHE')?.trim() ||
+            undefined,
+        ) === 'on';
   }
 
   isConfigured(): boolean {
@@ -99,10 +110,9 @@ export class OpenRouterProvider implements AiProviderAdapter {
         maxRetries: 0,
       });
 
+      const system = this.systemPrompt(request);
       const messages: ChatCompletionMessageParam[] = [
-        ...(request.systemInstruction
-          ? [{ role: 'system' as const, content: request.systemInstruction }]
-          : []),
+        ...system.messages,
         ...request.messages.map(
           (message) =>
             ({
@@ -115,6 +125,7 @@ export class OpenRouterProvider implements AiProviderAdapter {
       const body = {
         model: request.model,
         messages,
+        ...(system.sessionId ? { session_id: system.sessionId } : {}),
         ...this.temperatureParam(request.model, request.temperature),
         max_tokens: request.maxOutputTokens ?? defaultAiMaxOutputTokens(),
         stream: false as const,
@@ -195,6 +206,57 @@ export class OpenRouterProvider implements AiProviderAdapter {
       }
       throw new BadGatewayException('OpenRouter generation failed');
     }
+  }
+
+  /**
+   * OpenRouter caches Anthropic prompts only where the request marks them. The
+   * system text is then split after its fixed start, which carries the 5-minute
+   * breakpoint; the parts join back to the original string. Everything else is
+   * sent as one string, with no `sessionId`.
+   */
+  private systemPrompt({
+    model,
+    systemInstruction: text,
+    cacheableSystemPrefixLength: length,
+  }: AiProviderGenerateRequest): {
+    messages: ChatCompletionMessageParam[];
+    sessionId?: string;
+  } {
+    if (!text) return { messages: [] };
+    if (
+      !this.promptCacheEnabled ||
+      !/^anthropic\//i.test(model) ||
+      length === undefined ||
+      !Number.isInteger(length) ||
+      length <= 0 ||
+      length > text.length ||
+      // Never cut a surrogate pair in half.
+      (length < text.length && /[\uD800-\uDBFF]/.test(text[length - 1]))
+    ) {
+      return { messages: [{ role: 'system', content: text }] };
+    }
+
+    const fixed = {
+      type: 'text' as const,
+      text: text.slice(0, length),
+      cache_control: { type: 'ephemeral' as const },
+    };
+    const rest = text.slice(length);
+    return {
+      messages: [
+        {
+          role: 'system',
+          // The provider rejects an empty text part.
+          content: rest ? [fixed, { type: 'text', text: rest }] : [fixed],
+        },
+      ],
+      // Each provider has its own cache, and OpenRouter otherwise picks one
+      // from text that differs on every call. Built from the model and the
+      // fixed text only, so all rooms share it and no customer data is sent.
+      sessionId: `prompt-cache:${createHash('sha256')
+        .update(`${model}\n${fixed.text}`)
+        .digest('hex')}`,
+    };
   }
 
   private temperatureParam(

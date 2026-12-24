@@ -136,3 +136,143 @@ describe('OpenRouterProvider', () => {
     },
   );
 });
+
+describe('OpenRouterProvider prompt caching', () => {
+  const create = jest.fn<Promise<unknown>, [{ messages: unknown[] }]>();
+  const fixed = 'กติกาของร้าน 🚌\n\n';
+  const system = `${fixed}<ragContext>\n[]\n</ragContext>`;
+  const plain = [
+    { role: 'system', content: system },
+    { role: 'user', content: 'q' },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (OpenAI as unknown as jest.Mock).mockImplementation(() => ({
+      chat: { completions: { create } },
+    }));
+    create.mockResolvedValue({ choices: [{ message: { content: 'ok' } }] });
+  });
+
+  type SendOptions = { model?: string; length?: number; env?: string };
+
+  async function send(options: SendOptions = {}) {
+    await new OpenRouterProvider(
+      new ConfigService({
+        OPEN_ROUTER_KEY: 'test-key',
+        OPEN_ROUTER_PROMPT_CACHE: options.env ?? '',
+      }),
+    ).generate({
+      model: options.model ?? 'anthropic/claude-haiku-5.5',
+      systemInstruction: system,
+      ...(options.length === undefined
+        ? {}
+        : { cacheableSystemPrefixLength: options.length }),
+      messages: [{ role: 'user', text: 'q' }],
+    });
+    return create.mock.calls.at(-1)![0];
+  }
+
+  it.each(['', 'on'])(
+    'marks only the fixed start and keeps the text whole (switch "%s")',
+    async (env) => {
+      const body = await send({ length: fixed.length, env });
+      const [message] = body.messages as Array<{
+        role: string;
+        content: Array<{ text: string; cache_control?: unknown }>;
+      }>;
+
+      expect(message.role).toBe('system');
+      expect(message.content).toEqual([
+        { type: 'text', text: fixed, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: system.slice(fixed.length) },
+      ]);
+      expect(message.content.map((part) => part.text).join('')).toBe(system);
+    },
+  );
+
+  it('sends one marked part when the whole instruction is fixed', async () => {
+    const body = await send({ length: system.length });
+    expect(body.messages[0]).toEqual({
+      role: 'system',
+      content: [
+        { type: 'text', text: system, cache_control: { type: 'ephemeral' } },
+      ],
+    });
+  });
+
+  it.each([
+    ['the field is absent', {}],
+    ['the switch is off', { length: fixed.length, env: 'off' }],
+    [
+      'the model is not from Anthropic',
+      { length: fixed.length, model: 'google/gemini-3.8-flash' },
+    ],
+    ['the length is zero', { length: 0 }],
+    ['the length is negative', { length: -1 }],
+    ['the length is not a whole number', { length: 1.5 }],
+    ['the length is not a number', { length: Number.NaN }],
+    ['the length is past the end', { length: system.length + 1 }],
+    [
+      'the cut would split a surrogate pair',
+      { length: system.indexOf('🚌') + 1 },
+    ],
+  ])('sends the plain string when %s', async (_, options: SendOptions) => {
+    const body = await send(options);
+    expect(body.messages).toEqual(plain);
+    expect(body).not.toHaveProperty('session_id');
+    expect(body).toEqual(await send({ model: options.model }));
+  });
+
+  describe('session_id', () => {
+    const sessionId = async (
+      options: {
+        model?: string;
+        fixedPart?: string;
+        data?: string;
+        message?: string;
+      } = {},
+    ) => {
+      const fixedPart = options.fixedPart ?? fixed;
+      await new OpenRouterProvider(
+        new ConfigService({ OPEN_ROUTER_KEY: 'test-key' }),
+      ).generate({
+        model: options.model ?? 'anthropic/claude-haiku-5.5',
+        systemInstruction: `${fixedPart}${options.data ?? 'evidence a'}`,
+        cacheableSystemPrefixLength: fixedPart.length,
+        messages: [{ role: 'user', text: options.message ?? 'question a' }],
+      });
+      return (create.mock.calls.at(-1)![0] as { session_id?: string })
+        .session_id;
+    };
+
+    it('is the same whatever the evidence and messages are', async () => {
+      const id = await sessionId();
+
+      expect(id).toMatch(/^prompt-cache:[0-9a-f]{64}$/);
+      await expect(
+        sessionId({ data: 'evidence b', message: 'question b' }),
+      ).resolves.toBe(id);
+    });
+
+    it('differs for another fixed part or model', async () => {
+      const id = await sessionId();
+
+      await expect(
+        sessionId({ fixedPart: 'other rules\n\n' }),
+      ).resolves.not.toBe(id);
+      await expect(
+        sessionId({ model: 'anthropic/claude-sonnet-5.5' }),
+      ).resolves.not.toBe(id);
+    });
+  });
+
+  it('refuses to start on an unknown switch value', () => {
+    expect(
+      () =>
+        new OpenRouterProvider(
+          new ConfigService({ OPEN_ROUTER_PROMPT_CACHE: 'false' }),
+        ),
+    ).toThrow();
+  });
+});

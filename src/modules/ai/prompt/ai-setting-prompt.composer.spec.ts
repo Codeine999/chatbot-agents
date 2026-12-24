@@ -1,4 +1,7 @@
-import { composeAiAnswerPrompt } from './ai-setting-prompt.composer';
+import {
+  composeAiAnswerPrompt,
+  composeCacheableAiAnswerPrompt,
+} from './ai-setting-prompt.composer';
 
 describe('composeAiAnswerPrompt', () => {
   it('keeps sections deterministic and prevents untrusted tag escape', () => {
@@ -82,5 +85,46 @@ describe('composeAiAnswerPrompt persona lock', () => {
 
     expect(style?.[1]).toContain('ค่ะ/คะ');
     expect(style?.[1]).toContain('คำทักทาย');
+  });
+});
+
+describe('composeCacheableAiAnswerPrompt', () => {
+  const input = (content: string) => ({
+    setting: {
+      // Owner-written and not escaped: it may hold the tag the data uses.
+      systemPrompt: 'rules about <ragContext>\n[]\n</ragContext>',
+      skills: [],
+      responseStyle: {
+        targetLength: 'adaptive' as const,
+        emojiLevel: 'light' as const,
+        politeParticle: 'ค่ะ' as const,
+      },
+      promptVersion: 1,
+      fallbackMessage: 'fallback',
+    },
+    ragContext: [
+      { source: 'MICRO_KNOWLEDGE' as const, id: 'fact', content, score: 1 },
+    ],
+    modeRules: 'mode rules',
+    dataSections: { roomState: { waitingForStaff: content === 'b' } },
+  });
+
+  it('ends the fixed part where the per-message data starts', () => {
+    const first = composeCacheableAiAnswerPrompt(input('a'));
+    const second = composeCacheableAiAnswerPrompt(input('b'));
+    const prefix = first.systemInstruction.slice(
+      0,
+      first.cacheableSystemPrefixLength,
+    );
+
+    expect(first.systemInstruction).toBe(composeAiAnswerPrompt(input('a')));
+    expect(second.cacheableSystemPrefixLength).toBe(prefix.length);
+    expect(second.systemInstruction.startsWith(prefix)).toBe(true);
+    expect(prefix.endsWith('<modeRules>\nmode rules\n</modeRules>\n\n')).toBe(
+      true,
+    );
+    expect(
+      first.systemInstruction.slice(prefix.length).startsWith('<ragContext>\n'),
+    ).toBe(true);
   });
 });

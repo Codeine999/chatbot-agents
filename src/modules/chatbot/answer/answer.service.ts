@@ -43,7 +43,11 @@ import {
   aiResponseStyleSchema,
   parseAiSkills,
 } from '../../ai/ai-setting/ai-setting-config';
-import { composeAiAnswerPrompt } from '../../ai/prompt/ai-setting-prompt.composer';
+import {
+  composeAiAnswerPrompt,
+  composeCacheableAiAnswerPrompt,
+  type AiAnswerPrompt,
+} from '../../ai/prompt/ai-setting-prompt.composer';
 import { isUsableKnowledge } from '../../knowledge/utils/knowledge-answer.policy';
 import { ProductAnswerService } from '../../products/rag/product-answer.service';
 import { isHandoffAnchor } from '../intent/utils/route-stages';
@@ -57,7 +61,7 @@ import {
   type AskBackGroundedResponse,
   type GroundedResponse,
 } from './grounded/grounded-response.schema';
-import { buildKnowledgeSystemInstruction } from './grounded/knowledge-instruction';
+import { buildKnowledgeSystemPrompt } from './grounded/knowledge-instruction';
 import { DecisionTraceService } from '../../decision-log/decision-trace.service';
 import type { ConversationLine } from '../context/conversation-history.service';
 import {
@@ -213,7 +217,7 @@ export class AiChatService {
       message,
     );
     const waitingForStaff = context.roomState?.waitingForStaff === true;
-    const systemInstruction = composeAiAnswerPrompt({
+    const prompt = composeCacheableAiAnswerPrompt({
       setting,
       ragContext: [],
       modeRules: waitingForStaff
@@ -226,7 +230,7 @@ export class AiChatService {
 
     return this.generateText(
       messages,
-      systemInstruction,
+      prompt,
       setting.fallbackMessage,
       context,
     );
@@ -251,7 +255,7 @@ export class AiChatService {
       return null;
     }
 
-    const systemInstruction = composeAiAnswerPrompt({
+    const prompt = composeCacheableAiAnswerPrompt({
       // Skills may hold schedules or prices, which this turn must not state.
       setting: { ...setting, skills: [] },
       ragContext: [],
@@ -269,7 +273,7 @@ export class AiChatService {
       const response = await this.usersAiProviderService.generate(
         {
           messages: buildClarifyMessages(context.history, message),
-          systemInstruction,
+          ...prompt,
           temperature: 0.3,
           responseJsonSchema: CLARIFY_JSON_SCHEMA,
           maxOutputTokens: AI_GENERATION_CONFIG.maxOutputTokens,
@@ -454,7 +458,7 @@ export class AiChatService {
   /** Generate text and return the fallback on empty/error. */
   private async generateText(
     messages: readonly AiProviderMessage[],
-    systemInstruction: string,
+    prompt: AiAnswerPrompt,
     fallbackMessage: string,
     context: AiRequestContext,
   ): Promise<AiAnswerResult> {
@@ -467,7 +471,7 @@ export class AiChatService {
       const response = await this.usersAiProviderService.generate(
         {
           messages,
-          systemInstruction,
+          ...prompt,
           temperature: 0.4,
           maxOutputTokens: AI_GENERATION_CONFIG.maxOutputTokens,
           reasoningEffort: 'low',
@@ -507,7 +511,7 @@ export class AiChatService {
       context.recentMessages ?? [],
       message,
     );
-    const systemInstruction = buildKnowledgeSystemInstruction({
+    const prompt = buildKnowledgeSystemPrompt({
       setting,
       items,
       allowGeneralExit,
@@ -519,7 +523,7 @@ export class AiChatService {
         'mode=GROUNDED generation',
         `items=${items.length}`,
         `history=${messages.length - 1}`,
-        `systemCharacters=${systemInstruction.length}`,
+        `systemCharacters=${prompt.systemInstruction.length}`,
         `evidence=${items
           .map((item) => `${item.source}:${item.id}`)
           .join('\n            ')}`,
@@ -538,7 +542,7 @@ export class AiChatService {
       const response = await this.usersAiProviderService.generate(
         {
           messages,
-          systemInstruction,
+          ...prompt,
           temperature: 0.2,
           responseJsonSchema: askBackEnabled
             ? ASK_BACK_GROUNDED_JSON_SCHEMA

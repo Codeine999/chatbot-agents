@@ -2,7 +2,10 @@ import { KNOWLEDGE_RULES } from '../../../ai/prompt/ai-chat.constants';
 import { INSUFFICIENT_CONTEXT } from '../../../../shared/knowledge/knowledge-routing.constants';
 import type { KnowledgeItem } from '../../../../shared/contracts/chat.types';
 import type { AiRuntimeSetting } from '../../../ai/prompt/ai-runtime.types';
-import { composeAiAnswerPrompt } from '../../../ai/prompt/ai-setting-prompt.composer';
+import {
+  composeCacheableAiAnswerPrompt,
+  type AiAnswerPrompt,
+} from '../../../ai/prompt/ai-setting-prompt.composer';
 
 // Both prompts are built from these pieces. The text is part of the model's
 // contract: whitespace (including trailing spaces) is kept exactly as tested.
@@ -56,13 +59,13 @@ function example(
 }
 
 /** Build immutable grounded instructions from the retrieved DB context. */
-export function buildKnowledgeSystemInstruction(params: {
+export function buildKnowledgeSystemPrompt(params: {
   setting: AiRuntimeSetting;
   items: KnowledgeItem[];
   allowGeneralExit: boolean;
   askBackEnabled?: boolean;
-}): string {
-  return composeAiAnswerPrompt({
+}): AiAnswerPrompt {
+  return composeCacheableAiAnswerPrompt({
     setting: params.setting,
     ragContext: params.items,
     ...(params.askBackEnabled ? { tagAskGuides: true } : {}),

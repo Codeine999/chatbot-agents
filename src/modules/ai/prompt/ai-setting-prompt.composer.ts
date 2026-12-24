@@ -12,10 +12,27 @@ export type AiAnswerPromptInput = Readonly<{
   dataSections?: Readonly<Record<string, unknown>>;
 }>;
 
+/** The composed prompt with the length of its fixed start, for prompt caching. */
+export type AiAnswerPrompt = Readonly<{
+  systemInstruction: string;
+  cacheableSystemPrefixLength: number;
+}>;
+
 export function composeAiAnswerPrompt(input: AiAnswerPromptInput): string {
+  return composeCacheableAiAnswerPrompt(input).systemInstruction;
+}
+
+/**
+ * Same text as `composeAiAnswerPrompt`. Everything before `ragContext` depends
+ * only on the setting and the mode; `ragContext` and the data sections change
+ * per message.
+ */
+export function composeCacheableAiAnswerPrompt(
+  input: AiAnswerPromptInput,
+): AiAnswerPrompt {
   const { setting } = input;
 
-  return [
+  const fixed = [
     section('systemPrompt', setting.systemPrompt),
     section('ownerPrompt', escapeUntrusted(setting.ownerPrompt ?? '')),
     section('tone', escapeUntrusted(setting.tone ?? '')),
@@ -23,6 +40,8 @@ export function composeAiAnswerPrompt(input: AiAnswerPromptInput): string {
     section('responseStyle', formatResponseStyle(setting.responseStyle)),
     // section('promptVersion', String(setting.promptVersion)),
     section('modeRules', input.modeRules),
+  ].join('\n\n');
+  const perMessage = [
     section(
       'ragContext',
       safeJson(
@@ -33,6 +52,12 @@ export function composeAiAnswerPrompt(input: AiAnswerPromptInput): string {
       section(name, safeJson(value)),
     ),
   ].join('\n\n');
+  const prefix = `${fixed}\n\n`;
+
+  return {
+    systemInstruction: prefix + perMessage,
+    cacheableSystemPrefixLength: prefix.length,
+  };
 }
 
 function formatSkills(skills: AiRuntimeSetting['skills']): string {

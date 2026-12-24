@@ -87,6 +87,8 @@ export class AiIntentClassifierService {
       const response = await this.usersAiProviderService.generate(
         {
           systemInstruction: LOW_CONFIDENCE_CLASSIFIER_SYSTEM_INSTRUCTION,
+          cacheableSystemPrefixLength:
+            LOW_CONFIDENCE_CLASSIFIER_SYSTEM_INSTRUCTION.length,
           messages: toAiProviderMessages(
             context.recentMessages ?? [],
             lowConfidenceClassifierPrompt(
@@ -178,6 +180,8 @@ export class AiIntentClassifierService {
       const response = await this.usersAiProviderService.generate(
         {
           systemInstruction: PRE_SEARCH_UNDERSTANDING_SYSTEM_INSTRUCTION,
+          cacheableSystemPrefixLength:
+            PRE_SEARCH_UNDERSTANDING_SYSTEM_INSTRUCTION.length,
           messages: toAiProviderMessages(
             context.recentMessages ?? [],
             preSearchUnderstandingPrompt(

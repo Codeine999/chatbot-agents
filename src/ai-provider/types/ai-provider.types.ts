@@ -27,6 +27,13 @@ export type AiReasoningEffort = (typeof AI_REASONING_EFFORTS)[number];
 
 export type AiGenerateRequest = Readonly<{
   systemInstruction?: string;
+  /**
+   * How many characters (`String.length`) at the start of `systemInstruction`
+   * are the same from call to call. An adapter may ask the provider to cache
+   * that much; it never changes the text the model reads, and it is not part
+   * of the billing key. Out of range is ignored.
+   */
+  cacheableSystemPrefixLength?: number;
   messages: readonly AiProviderMessage[];
   temperature?: number;
   maxOutputTokens?: number;
