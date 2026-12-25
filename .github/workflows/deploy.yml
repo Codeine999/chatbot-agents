@@ -2,7 +2,7 @@ name: deploy-backend
 
 on:
   push:
-    branches: [understanding]
+    branches: [smart-fallback]
   workflow_dispatch:
 
 env:
