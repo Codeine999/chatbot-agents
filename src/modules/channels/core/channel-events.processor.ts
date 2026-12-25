@@ -39,7 +39,8 @@ export class ChannelEventsProcessor {
     private readonly spam: SpamDetectorService,
   ) {}
 
-  async process(job: Job<ChannelEventJobData>): Promise<void> {
+  /** Returns the ms to wait when a grouped message is not due yet. */
+  async process(job: Job<ChannelEventJobData>): Promise<number | void> {
     const { kind, message } = job.data;
     // Only an instance with the connector enabled accepted this webhook. One
     // that shares the queue without it (mid-rollout, a dev box on the same
@@ -49,6 +50,7 @@ export class ChannelEventsProcessor {
     const connector = this.connectors.find(kind);
     if (!connector) return;
 
+    const counted = job.data.ingested === true;
     try {
       const companyId = await connector.resolveCompany(message.accountId);
       if (!companyId) {
@@ -57,9 +59,22 @@ export class ChannelEventsProcessor {
       }
       const contact = await this.inbound.contact(kind, companyId, message);
       const userId = channelUserId(kind, contact.contactId);
-      if (!(await this.allowed(userId, message, job.attemptsMade > 0))) return;
+      if (
+        !counted &&
+        !(await this.allowed(userId, message, job.attemptsMade > 0))
+      )
+        return;
 
-      await this.inbound.handle(kind, companyId, contact, message);
+      // Before any wait, so the limits count the message once.
+      if (this.inbound.grouping && !counted)
+        await job.updateData({ ...job.data, ingested: true });
+      return await this.inbound.handle(
+        kind,
+        companyId,
+        contact,
+        message,
+        !counted || job.attemptsMade > 0,
+      );
     } catch (error) {
       if (
         error instanceof ChannelRoomBusyError ||

@@ -26,12 +26,15 @@ describe('LineHandoffHandler.requestAdmin', () => {
   it('REQUESTED and notifies once on the transition', async () => {
     const { handler, notifications, prisma } = build(1, 0);
     await expect(handler.requestAdmin('U1')).resolves.toBe('REQUESTED');
-    expect(notifications.notifyAdminRequired).toHaveBeenCalledWith({
-      userId: 'U1',
-      flow: 'CONTACT_ADMIN',
-      step: 'WAITING_ADMIN',
-      status: 'ACTIVE',
-    });
+    expect(notifications.notifyAdminRequired).toHaveBeenCalledWith(
+      {
+        userId: 'U1',
+        flow: 'CONTACT_ADMIN',
+        step: 'WAITING_ADMIN',
+        status: 'ACTIVE',
+      },
+      undefined,
+    );
     expect(prisma.lineConversation.updateMany).toHaveBeenCalledWith({
       where: {
         lineMember: { lineUserId: 'U1' },

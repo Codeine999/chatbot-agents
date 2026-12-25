@@ -116,6 +116,8 @@ export class IntentRouterService {
       channel?: ChatChannelKind;
       /** Back-office preview: no stored room, the Redis context is the history. */
       preview?: boolean;
+      /** The turn joined several messages; each is searched on its own too. */
+      questions?: readonly string[];
     },
   ): Promise<RouteDecision> {
     const {
@@ -132,6 +134,7 @@ export class IntentRouterService {
       isAskBackEnabled,
       channel,
       preview,
+      questions,
     } = params;
 
     this.logger.debug(
@@ -211,6 +214,7 @@ export class IntentRouterService {
       recentMessages,
       disableProduct: inRegister,
       isAskBackEnabled,
+      ...(questions ? { questions } : {}),
       ...(preSearch.hook ? { understand: preSearch.hook } : {}),
     });
     const outcome = preSearch.outcome();

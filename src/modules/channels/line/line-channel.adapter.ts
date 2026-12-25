@@ -24,6 +24,8 @@ import { LineFileArchiveService } from './media/line-file-archive.service';
 import { MAX_CUSTOMER_FILE_BYTES } from '../../../shared/media/customer-file';
 import { LineChatImportHook } from './chat-import/line-chat-import.hook';
 import { ROOM_STATUS } from '../../../shared/inbox/room-status';
+import { TurnBurstService } from '../../conversation/burst/turn-burst.service';
+import { joinedTurn } from '../../conversation/burst/join-turn-texts';
 
 type SavedIncomingEvent = {
   conversationId: string;
@@ -52,6 +54,7 @@ export class LineChannelAdapter implements ChannelAdapter<
     private readonly images: LineImageArchiveService,
     private readonly files: LineFileArchiveService,
     @Optional() private readonly chatImport?: LineChatImportHook,
+    @Optional() private readonly burst?: TurnBurstService,
   ) {}
 
   async indicateProcessing(event: LineWebhookEvent): Promise<void> {
@@ -115,11 +118,28 @@ export class LineChannelAdapter implements ChannelAdapter<
     await this.deliveryService.deliver(deliveryId);
   }
 
-  toChatTurn(
+  async toChatTurn(
     event: LineWebhookEvent,
     savedIncomingEvent: SavedIncomingEvent,
   ): Promise<ChatTurn | null> {
-    return Promise.resolve(this.chatTurnOf(event, savedIncomingEvent));
+    const turn = this.chatTurnOf(event, savedIncomingEvent);
+    if (turn?.kind !== 'text' || event.type !== 'message') return turn;
+    const group = await this.burst?.group(event.webhookEventId);
+    if (!group || group.members.length < 2) return turn;
+    return joinedTurn(turn, await this.storedTexts(group.members));
+  }
+
+  /** The members' texts as the inbox stored them, in group order. */
+  private async storedTexts(
+    members: readonly { sourceId: string | null }[],
+  ): Promise<string[]> {
+    const ids = members.flatMap(({ sourceId }) => sourceId ?? []);
+    const rows = await this.prisma.lineChatHistory.findMany({
+      where: { lineMessageId: { in: ids } },
+      select: { lineMessageId: true, text: true },
+    });
+    const texts = new Map(rows.map((row) => [row.lineMessageId, row.text]));
+    return ids.flatMap((id) => texts.get(id) ?? []);
   }
 
   /** Nothing here waits on I/O: an image's inbox copy is made in the background. */

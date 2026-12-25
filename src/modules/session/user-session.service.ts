@@ -8,7 +8,10 @@ import {
   ConversationStatus,
 } from './types/session.types';
 import { ChannelHandoffRegistry } from './channel-handoff.registry';
-import type { AdminRequestResult } from './channel-handoff.registry';
+import type {
+  AdminRequestResult,
+  HandoffContext,
+} from './channel-handoff.registry';
 
 export type { ConversationSession } from './types/session.types';
 
@@ -157,9 +160,13 @@ export class UserSessionService {
   }
 
   /** Hands the request to the channel that owns this user id. */
-  async requestAdmin(userId: string): Promise<AdminRequestResult> {
+  async requestAdmin(
+    userId: string,
+    context?: HandoffContext,
+  ): Promise<AdminRequestResult> {
     const handler = this.handoffs.find(userId);
-    return handler ? handler.requestAdmin(userId) : 'NO_ROOM';
+    if (!handler) return 'NO_ROOM';
+    return handler.requestAdmin(userId, context);
   }
 
   async clear(userId: string): Promise<void> {

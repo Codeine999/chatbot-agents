@@ -58,6 +58,7 @@ import {
   isRelated,
   itemKey,
   lexicalCoverage,
+  mergeQuestionResults,
   rankCandidates,
   rawMetric,
   retrievalResult,
@@ -81,6 +82,10 @@ type RetrievalContext = LineAiUsageContext &
      * the search is exactly what it was.
      */
     understand?: PreSearchHook;
+    /** The messages joined into this turn; each is also searched alone. */
+    questions?: readonly string[];
+    /** One of those searches: the turn's trace belongs to the joined one. */
+    oneQuestion?: true;
   }>;
 
 /** What the pre-search step decided for the legacy search. */
@@ -164,17 +169,21 @@ export class KnowledgeRetrievalService {
     // The product gate reads the history itself, so what it asks of the legacy
     // search is always the customer's own text: a rewrite it may then discard
     // would cost a call for nothing.
-    const { understand, ...plain } = context;
+    const { understand, questions, ...plain } = context;
+    // Around the searches that answer only, never the product-policy callback.
+    const search = (searchContext: RetrievalContext) =>
+      questions && questions.length > 1
+        ? this.searchEach(message, questions, searchContext)
+        : this.matchKnowledgePipeline(message, searchContext);
     let rawLegacy: Promise<KnowledgeRetrievalResult> | undefined;
-    const runRawLegacy = () =>
-      (rawLegacy ??= this.matchKnowledgePipeline(message, plain));
+    const runRawLegacy = () => (rawLegacy ??= search(plain));
     // The search that answers: rewrites first, unless the product gate already
     // ran the raw one (then that result stands, as it always did).
     let understoodLegacy: Promise<KnowledgeRetrievalResult> | undefined;
     const runLegacy = () =>
       rawLegacy || !understand
         ? runRawLegacy()
-        : (understoodLegacy ??= this.matchKnowledgePipeline(message, context));
+        : (understoodLegacy ??= search({ ...plain, understand }));
     const product = !context.disableProduct
       ? await this.products?.retrieveProduct(
           message,
@@ -204,6 +213,34 @@ export class KnowledgeRetrievalService {
       product: Boolean(result.product),
     });
     return result;
+  }
+
+  /**
+   * The joined text as usual, plus each question by itself: one search over
+   * several subjects dilutes every one of them below the confidence gate.
+   */
+  private async searchEach(
+    message: string,
+    questions: readonly string[],
+    context: RetrievalContext,
+  ): Promise<KnowledgeRetrievalResult> {
+    const { understand, embedding, ...shared } = context;
+    const [joined, ...each] = await Promise.all([
+      this.matchKnowledgePipeline(message, {
+        ...shared,
+        understand,
+        embedding,
+      }),
+      ...questions.map((question) =>
+        this.matchKnowledgePipeline(question, {
+          ...shared,
+          recentMessages: [],
+          forceGrounded: true,
+          oneQuestion: true,
+        }),
+      ),
+    ]);
+    return mergeQuestionResults(joined, each);
   }
 
   /**
@@ -298,7 +335,7 @@ export class KnowledgeRetrievalService {
 
     const query = resolved.query;
 
-    if (query !== message.trim()) {
+    if (query !== message.trim() && !context.oneQuestion) {
       // PII redaction alone also changes the text; only history rewrites count.
       this.decisionTrace?.note('retrieval', {
         query,

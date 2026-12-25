@@ -13,6 +13,8 @@ export const CHANNEL_EVENT_JOB_OPTIONS = {
 export type ChannelEventJobData = Readonly<{
   kind: StoredChannelKind;
   message: InboundMessage;
+  /** Set once the abuse limits have counted a grouped message. */
+  ingested?: boolean;
 }>;
 
 /**

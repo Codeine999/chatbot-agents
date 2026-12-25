@@ -136,3 +136,64 @@ export function repeatHandoffNotice(
   }
   return 'HANDOFF_WAITING';
 }
+
+export type FallbackSpeech = 'SILENT_REPEAT' | 'REPEAT_ACK' | 'CONTEXTUAL';
+
+/**
+ * What an unanswerable question gets (`FALLBACK_CONTEXTUAL`): the same subject
+ * within the cooldown is noted once, then silent.
+ */
+export function decideFallbackSpeech(input: {
+  meta: TurnMeta;
+  now: number;
+  sameAsBefore?: boolean;
+  limits?: PhaticLimits;
+}): FallbackSpeech {
+  const { meta, now } = input;
+  if (input.sameAsBefore && reportedRecently(meta, now, input.limits)) {
+    return meta.repeatNoticeAt !== undefined &&
+      meta.repeatNoticeAt >= meta.fallbackNoticeAt!
+      ? 'SILENT_REPEAT'
+      : 'REPEAT_ACK';
+  }
+  return 'CONTEXTUAL';
+}
+
+export function adminIsTalking(
+  meta: TurnMeta,
+  now: number,
+  limits: PhaticLimits = DEFAULT_PHATIC_LIMITS,
+): boolean {
+  return (
+    meta.lastAdminAt !== undefined &&
+    meta.lastAdminAt > (meta.lastActAt ?? 0) &&
+    (now - meta.lastAdminAt) / 1000 <= limits.adminActiveWindowSec
+  );
+}
+
+/** A fallback reply went out within the cooldown and no admin wrote since. */
+export function reportedRecently(
+  meta: TurnMeta,
+  now: number,
+  limits: PhaticLimits = DEFAULT_PHATIC_LIMITS,
+): boolean {
+  const at = meta.fallbackNoticeAt;
+  return (
+    at !== undefined &&
+    (meta.lastAdminAt ?? 0) <= at &&
+    (now - at) / 1000 <= limits.handoffPingCooldownSec
+  );
+}
+
+/**
+ * Subjects staff were already told about and have not answered. Depends only on
+ * stored facts, never the clock: it goes into a prompt, and a retry must send
+ * the same one.
+ */
+export function reportedTopics(meta: TurnMeta): readonly string[] {
+  const at = meta.fallbackNoticeAt;
+  if (at === undefined) return [];
+  if ((meta.lastAdminAt ?? 0) > at || (meta.contextResetAt ?? 0) > at)
+    return [];
+  return meta.fallbackTopics ?? [];
+}

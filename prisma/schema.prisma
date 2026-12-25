@@ -489,3 +489,34 @@ model AdminBootstrap {
 
   @@map("adminBootstrap")
 }
+
+/// Burst grouping (TURN_BURST_QUIET_MS): which messages one turn answers, and
+/// which turn holds a room. No message text is stored here.
+model ChatTurnMessage {
+  /// LINE webhookEventId | channelMessages.id
+  key         String    @id
+  /// "line:<lineUserId>" | "channel:<conversationId>"
+  room        String
+  /// Row that holds the text: LINE message id | channelMessages.id. Null for a LINE postback.
+  sourceId    String?
+  /// Never merged with others: photo, sticker, menu tap, command.
+  standalone  Boolean
+  length      Int
+  /// Platform time: the order inside a room.
+  sentAt      DateTime
+  /// Our clock: quiet time and cap are measured from it.
+  receivedAt  DateTime
+  /// Null while waiting. Set once, never changed: the key of the turn that answers it.
+  leaderKey   String?
+  /// Leader only: when the group was fixed.
+  frozenAt    DateTime?
+  /// Leader only: the room is taken until then.
+  activeUntil DateTime?
+  /// Leader only: who is running the turn. Null = reserved, not started.
+  runner      String?
+
+  @@index([room, leaderKey])
+  @@index([leaderKey])
+  @@index([receivedAt])
+  @@map("chatTurnMessages")
+}

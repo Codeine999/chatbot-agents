@@ -4,14 +4,19 @@ import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../infra/redis/redis.module';
 import type {
   AssistantAct,
+  FallbackNotice,
   RoomStateContext,
 } from '../../../shared/contracts/chat.types';
 import { redactPii } from '../../../utils/text.utils';
-import { DEFAULT_PHATIC_LIMITS } from '../intent/utils/phatic-policy';
+import {
+  DEFAULT_PHATIC_LIMITS,
+  reportedTopics,
+} from '../intent/utils/phatic-policy';
 import { readTurnUnderstandingConfig } from './turn-understanding.config';
 
 const KEY_PREFIX = 'chat:turnmeta:';
 const MAX_ASKED_CHARACTERS = 300;
+const MAX_FALLBACK_TOPICS = 3;
 
 const ACTS: readonly AssistantAct[] = [
   'ANSWERED',
@@ -37,6 +42,15 @@ export type TurnMeta = Readonly<{
    * conversation as far as the query rewrite is concerned.
    */
   contextResetAt?: number;
+  /** Contextual fallback: the last fallback reply that was delivered. */
+  fallbackNoticeAt?: number;
+  fallbackReply?: string;
+  /** Subjects of delivered fallback replies, oldest first. */
+  fallbackTopics?: readonly string[];
+  /** The last time the same subject was acknowledged again. */
+  repeatNoticeAt?: number;
+  /** The last "you're welcome" to a waiting customer. */
+  thanksNoticeAt?: number;
 }>;
 
 /** The assistant's question as kept in TurnMeta and shown to the classifier. */
@@ -145,6 +159,37 @@ export class TurnMetaStore {
     }
   }
 
+  /** A contextual fallback reply was delivered. */
+  async markFallbackNotice(
+    conversationId: string,
+    notice: FallbackNotice,
+  ): Promise<void> {
+    if (!conversationId) return;
+
+    const key = this.key(conversationId);
+    const now = String(Date.now());
+    try {
+      const fields: Record<string, string> = {};
+      if (notice.kind === 'REPEAT') fields.repeatNoticeAt = now;
+      if (notice.kind === 'THANKS') fields.thanksNoticeAt = now;
+      if (notice.kind === 'FALLBACK') {
+        const meta = this.parse(await this.redis.hgetall(key));
+        // An admin answered or the room started over: those are settled.
+        const topics = [...reportedTopics(meta)];
+        const topic = notice.topic?.replace(/\s+/g, ' ').trim();
+        if (topic && !topics.includes(topic)) topics.push(topic);
+        fields.fallbackNoticeAt = now;
+        fields.fallbackReply = notice.text ?? '';
+        fields.fallbackTopics = topics.slice(-MAX_FALLBACK_TOPICS).join('\n');
+      }
+      await this.run(
+        this.redis.multi().hset(key, fields).expire(key, this.ttlSec),
+      );
+    } catch (error) {
+      this.warn('markFallbackNotice', conversationId, error);
+    }
+  }
+
   /** An admin message was accepted by the platform. */
   async markAdmin(conversationId: string): Promise<void> {
     if (!conversationId) return;
@@ -223,6 +268,19 @@ export class TurnMetaStore {
         : {}),
       ...(time(raw.contextResetAt)
         ? { contextResetAt: time(raw.contextResetAt) }
+        : {}),
+      ...(time(raw.fallbackNoticeAt)
+        ? { fallbackNoticeAt: time(raw.fallbackNoticeAt) }
+        : {}),
+      ...(raw.fallbackReply ? { fallbackReply: raw.fallbackReply } : {}),
+      ...(raw.fallbackTopics
+        ? { fallbackTopics: raw.fallbackTopics.split('\n') }
+        : {}),
+      ...(time(raw.repeatNoticeAt)
+        ? { repeatNoticeAt: time(raw.repeatNoticeAt) }
+        : {}),
+      ...(time(raw.thanksNoticeAt)
+        ? { thanksNoticeAt: time(raw.thanksNoticeAt) }
         : {}),
     };
   }

@@ -6,6 +6,7 @@ import { ChannelHandoffRegistry } from '../../../session/channel-handoff.registr
 import type {
   AdminRequestResult,
   ChannelHandoffHandler,
+  HandoffContext,
 } from '../../../session/channel-handoff.registry';
 import { UserSessionService } from '../../../session/user-session.service';
 
@@ -32,7 +33,10 @@ export class LineHandoffHandler implements ChannelHandoffHandler, OnModuleInit {
   }
 
   /** Marks the room `waiting_admin`; admins are notified only on the transition. */
-  async requestAdmin(userId: string): Promise<AdminRequestResult> {
+  async requestAdmin(
+    userId: string,
+    context?: HandoffContext,
+  ): Promise<AdminRequestResult> {
     const changed = await this.prisma.lineConversation.updateMany({
       where: {
         lineMember: { lineUserId: userId },
@@ -44,22 +48,48 @@ export class LineHandoffHandler implements ChannelHandoffHandler, OnModuleInit {
       const waiting = await this.prisma.lineConversation.count({
         where: { lineMember: { lineUserId: userId }, status: 'waiting_admin' },
       });
-      return waiting > 0 ? 'ALREADY_WAITING' : 'NO_ROOM';
+      if (waiting === 0) return 'NO_ROOM';
+      if (context) await this.addContext(userId, context);
+      return 'ALREADY_WAITING';
     }
 
+    await this.notify(userId, context);
+    return 'REQUESTED';
+  }
+
+  private async addContext(
+    userId: string,
+    context: HandoffContext,
+  ): Promise<void> {
+    try {
+      if (await this.notificationService.appendHandoffContext(userId, context))
+        return;
+    } catch (error) {
+      this.logger.warn(
+        `failed to add to the admin notification for user=${userId}: ${String(error)}`,
+      );
+      return;
+    }
+    await this.notify(userId, context);
+  }
+
+  private async notify(
+    userId: string,
+    context?: HandoffContext,
+  ): Promise<void> {
     try {
       const workflow = await this.sessions.get(userId);
-      await this.notificationService.notifyAdminRequired({
+      const session = {
         userId,
-        flow: workflow?.flow ?? 'CONTACT_ADMIN',
+        flow: workflow?.flow ?? ('CONTACT_ADMIN' as const),
         step: workflow?.step ?? 'WAITING_ADMIN',
-        status: workflow?.status ?? 'ACTIVE',
-      });
+        status: workflow?.status ?? ('ACTIVE' as const),
+      };
+      await this.notificationService.notifyAdminRequired(session, context);
     } catch (error) {
       this.logger.warn(
         `failed to notify admins for user=${userId}: ${String(error)}`,
       );
     }
-    return 'REQUESTED';
   }
 }

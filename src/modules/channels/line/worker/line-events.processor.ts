@@ -4,6 +4,7 @@ import {
   Logger,
   OnModuleInit,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Job, Queue, UnrecoverableError } from 'bullmq';
@@ -18,6 +19,7 @@ import {
   type LineEventJobData,
 } from './line-events.queue';
 import { LineWebhookService } from '../line-webhook.service';
+import { LineBurstService } from './line-burst.service';
 
 /**
  * Handles the LINE jobs of the shared chat-events queue. The worker itself
@@ -70,6 +72,7 @@ export class LineEventsProcessor implements OnModuleInit, OnModuleDestroy {
     @InjectQueue(CHAT_EVENTS_QUEUE)
     private readonly queue: Queue<LineEventJobData>,
     configService: ConfigService,
+    @Optional() private readonly grouping?: LineBurstService,
   ) {
     this.userBurstLimit = Number(
       configService.get('LINE_USER_BURST_LIMIT') ?? 10,
@@ -82,9 +85,10 @@ export class LineEventsProcessor implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  async process(job: Job<LineEventJobData>): Promise<void> {
+  /** Returns the ms to wait when a grouped message is not due yet. */
+  async process(job: Job<LineEventJobData>): Promise<number | void> {
     try {
-      await this.processQueuedJob(job, false);
+      return await this.processQueuedJob(job, false);
     } catch (error) {
       if (!isRetryableAiProviderError(error)) throw error;
 
@@ -98,9 +102,9 @@ export class LineEventsProcessor implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async processRetry(job: Job<LineEventJobData>): Promise<void> {
+  async processRetry(job: Job<LineEventJobData>): Promise<number | void> {
     try {
-      await this.processQueuedJob(job, true);
+      return await this.processQueuedJob(job, true);
     } catch (error) {
       if (!isRetryableAiProviderError(error)) {
         throw new UnrecoverableError(
@@ -114,10 +118,15 @@ export class LineEventsProcessor implements OnModuleInit, OnModuleDestroy {
   private async processQueuedJob(
     job: Job<LineEventJobData>,
     isRetry: boolean,
-  ): Promise<void> {
+  ): Promise<number | void> {
     const userId = job.data.event.source?.userId;
 
     if (!userId) return;
+
+    // The room lock orders grouped messages, across instances.
+    if (this.grouping?.applies(job.data.event)) {
+      return this.processGrouped(this.grouping, job, isRetry);
+    }
 
     const previous = this.userProcessingTails.get(userId) ?? Promise.resolve();
     const current = previous
@@ -135,12 +144,29 @@ export class LineEventsProcessor implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async processGrouped(
+    grouping: LineBurstService,
+    job: Job<LineEventJobData>,
+    isRetry: boolean,
+  ): Promise<number | void> {
+    const { event } = job.data;
+    if (!job.data.queued) {
+      if (
+        !(await this.passesAbuseChecks(event, isRetry || job.attemptsMade > 0))
+      )
+        return;
+      await grouping.enqueue(event);
+      // After this, later runs only ask whether the message is due.
+      await job.updateData({ ...job.data, queued: true });
+    }
+    return grouping.next(event, () => this.runClaimed(event));
+  }
+
   private async processInOrder(
     job: Job<LineEventJobData>,
     isRetry: boolean,
   ): Promise<void> {
     const { event } = job.data;
-    const webhookEventId = event.webhookEventId;
 
     const allowed = await this.passesAbuseChecks(
       event,
@@ -149,6 +175,11 @@ export class LineEventsProcessor implements OnModuleInit, OnModuleDestroy {
 
     if (!allowed) return;
 
+    await this.runClaimed(event);
+  }
+
+  private async runClaimed(event: LineEventJobData['event']): Promise<void> {
+    const webhookEventId = event.webhookEventId;
     const claimed = await this.lineWebhookService.claimWebhookEvent(event);
 
     if (!claimed) {

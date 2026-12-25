@@ -1,10 +1,14 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
   CHANNEL_KINDS,
   type ChatChannelKind,
 } from '../../../shared/channel/channel-kinds';
 import { redactBotReply, redactPii } from '../../../utils/text.utils';
+import {
+  TurnBurstService,
+  type BurstGroup,
+} from '../../conversation/burst/turn-burst.service';
 
 /** Who wrote a stored message, as a prompt names them. */
 export type ConversationSpeaker = 'customer' | 'bot' | 'admin';
@@ -72,7 +76,10 @@ const PLACEHOLDERS: Readonly<Record<string, string>> = {
 export class ConversationHistoryService {
   private readonly logger = new Logger(ConversationHistoryService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly burst?: TurnBurstService,
+  ) {}
 
   /**
    * Oldest first. Empty when there is no room, the current message cannot be
@@ -101,10 +108,14 @@ export class ConversationHistoryService {
         ? await this.lineAnchor(conversationId, turnId)
         : await this.channelAnchor(channel, conversationId, turnId);
       if (!anchor) return [];
+      // The message is the last of its turn: the others are in the question,
+      // and a reply sent while they arrived is history.
+      const key = line ? turnId : anchor.id;
+      const group = (await this.burst?.group(key)) ?? undefined;
       const rows = line
-        ? await this.lineRows(conversationId, anchor, limits)
-        : await this.channelRows(conversationId, anchor, limits);
-      return historyBefore(rows, anchor.id, limits);
+        ? await this.lineRows(conversationId, anchor, limits, group)
+        : await this.channelRows(conversationId, anchor, limits, group);
+      return historyBefore(rows, anchor.id, limits, group?.frozenAt.getTime());
     } catch (error) {
       this.logger.warn(
         `failed to read history for conversation=${conversationId}: ${error instanceof Error ? error.name : 'unknown'}`,
@@ -149,18 +160,16 @@ export class ConversationHistoryService {
     conversationId: string,
     anchor: Anchor,
     limits: HistoryLimits,
+    group?: BurstGroup,
   ): Promise<StoredRow[]> {
-    const rows = await this.prisma.lineChatHistory.findMany({
+    const found = await this.prisma.lineChatHistory.findMany({
       where: {
         conversationId,
         source: 'LIVE',
-        createdAt: {
-          gte: new Date(windowStart(anchor, limits)),
-          lte: anchor.createdAt,
-        },
+        ...rowsUpTo(anchor, limits, group),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: FETCH_ROWS,
+      take: FETCH_ROWS + (group?.members.length ?? 0),
       select: {
         id: true,
         sender: true,
@@ -168,8 +177,18 @@ export class ConversationHistoryService {
         text: true,
         createdAt: true,
         deliveryId: true,
+        ...(group ? { lineMessageId: true } : {}),
       },
     });
+    const members = new Set(group?.members.map((member) => member.sourceId));
+    const rows = group
+      ? found.filter(
+          (row) =>
+            row.id === anchor.id ||
+            !row.lineMessageId ||
+            !members.has(row.lineMessageId),
+        )
+      : found;
 
     const deliveryIds = rows.flatMap((row) =>
       row.sender !== 'USER' && row.deliveryId ? [row.deliveryId] : [],
@@ -197,17 +216,12 @@ export class ConversationHistoryService {
     conversationId: string,
     anchor: Anchor,
     limits: HistoryLimits,
+    group?: BurstGroup,
   ): Promise<StoredRow[]> {
     const rows = await this.prisma.channelMessage.findMany({
-      where: {
-        conversationId,
-        createdAt: {
-          gte: new Date(windowStart(anchor, limits)),
-          lte: anchor.createdAt,
-        },
-      },
+      where: { conversationId, ...rowsUpTo(anchor, limits, group) },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: FETCH_ROWS,
+      take: FETCH_ROWS + (group?.members.length ?? 0),
       select: {
         id: true,
         sender: true,
@@ -217,21 +231,27 @@ export class ConversationHistoryService {
         status: true,
       },
     });
-    return rows.map(({ status, ...row }) => ({
-      ...row,
-      undelivered: row.sender !== 'USER' && status !== 'SENT',
-    }));
+    const members = new Set(group?.members.map((member) => member.sourceId));
+    return rows
+      .filter((row) => row.id === anchor.id || !members.has(row.id))
+      .map(({ status, ...row }) => ({
+        ...row,
+        undelivered: row.sender !== 'USER' && status !== 'SENT',
+      }));
   }
 }
 
 /**
  * Newest-first rows → the lines before the current message, oldest first.
  * Pure, so the cut-off and the window can be tested without a database.
+ * With `repliesUntil`, a bot or admin row written after the current message but
+ * no later than that is included too (a grouped turn).
  */
 export function historyBefore(
   newestFirst: readonly StoredRow[],
   anchorId: string,
   limits: HistoryLimits = {},
+  repliesUntil?: number,
 ): ConversationLine[] {
   const index = newestFirst.findIndex((row) => row.id === anchorId);
   if (index < 0) return [];
@@ -240,7 +260,14 @@ export function historyBefore(
   const maxLines = limits.maxLines ?? MAX_LINES;
 
   const kept: StoredRow[] = [];
-  for (const row of newestFirst.slice(index + 1)) {
+  const later =
+    repliesUntil === undefined
+      ? []
+      : newestFirst.slice(0, index).filter((row) => {
+          const at = row.createdAt.getTime();
+          return row.sender !== 'USER' && at > anchorAt && at <= repliesUntil;
+        });
+  for (const row of [...later, ...newestFirst.slice(index + 1)]) {
     if (kept.length >= maxLines) break;
     if (anchorAt - row.createdAt.getTime() > windowMs) break;
     if (limits.since !== undefined && row.createdAt.getTime() <= limits.since) {
@@ -257,6 +284,24 @@ export function historyBefore(
     .map((row) => row.text ?? '')
     .join('\n');
   return kept.map((row) => toLine(row, customerText)).reverse();
+}
+
+/**
+ * The time range a history query reads. A grouped turn also reads replies sent
+ * until the group was fixed, but no later customer message.
+ */
+function rowsUpTo(anchor: Anchor, limits: HistoryLimits, group?: BurstGroup) {
+  const gte = new Date(windowStart(anchor, limits));
+  if (!group || group.frozenAt <= anchor.createdAt) {
+    return { createdAt: { gte, lte: anchor.createdAt } };
+  }
+  return {
+    createdAt: { gte, lte: group.frozenAt },
+    OR: [
+      { createdAt: { lte: anchor.createdAt } },
+      { sender: { not: 'USER' as const } },
+    ],
+  };
 }
 
 /** Earliest row time a query needs: the window, or just after a context reset. */

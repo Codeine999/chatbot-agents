@@ -28,6 +28,7 @@ import {
 import {
   AiAnswerResult,
   AiRequestContext,
+  HandoffDraft,
   KnowledgeAnswerContext,
   KnowledgeItem,
 } from '../../../shared/contracts/chat.types';
@@ -58,6 +59,7 @@ import {
   askBackGroundedResponseSchema,
   GROUNDED_JSON_SCHEMA,
   groundedResponseSchema,
+  withHandoffSchema,
   type AskBackGroundedResponse,
   type GroundedResponse,
 } from './grounded/grounded-response.schema';
@@ -70,6 +72,12 @@ import {
   parseClarifyOutput,
   type ClarifyReply,
 } from './clarify/clarify-prompt';
+import {
+  FALLBACK_RULES,
+  HANDOFF_DRAFT_JSON_SCHEMA,
+  parseFallbackOutput,
+  toHandoffDraft,
+} from './fallback/fallback-text';
 import { AnswerPatternCacheService } from '../../knowledge/answer-pattern-cache.service';
 import {
   parseAskBackMode,
@@ -199,7 +207,11 @@ export class AiChatService {
       mode: 'FALLBACK',
       fallbackReason: retrieval.fallbackReason ?? 'NO_USABLE_EVIDENCE',
     });
-    return { text: setting.fallbackMessage, isFallback: true };
+    return {
+      text: setting.fallbackMessage,
+      isFallback: true,
+      ...(context.contextualFallback ? { needsFallbackCall: true } : {}),
+    };
   }
 
   /**
@@ -296,6 +308,61 @@ export class AiChatService {
       rethrowInsufficientCredit(error);
       this.logger.error('clarify generation failed', error as Error);
       this.decisionTrace?.note('answer', { clarify: 'PROVIDER_ERROR' });
+      return null;
+    }
+  }
+
+  /**
+   * Writes the customer text and the staff summary for a turn that hands off
+   * without a grounded call. It answers nothing.
+   *
+   * Null when no model answer is usable: the caller sends a fixed text. Credit
+   * and pending-usage errors are rethrown like every other billed call.
+   */
+  async askFallback(
+    message: string,
+    context: AiRequestContext & {
+      history: readonly ConversationLine[];
+      reportedTopics: readonly string[];
+    },
+  ): Promise<HandoffDraft | null> {
+    const setting = await this.getActiveAiSetting();
+    if (!(await this.aiBudgetService.tryConsume(context.userId))) {
+      this.decisionTrace?.note('answer', { fallback: 'AI_BUDGET_EXHAUSTED' });
+      return null;
+    }
+
+    const { history, reportedTopics, ...usage } = context;
+    const prompt = composeCacheableAiAnswerPrompt({
+      // Skills may hold schedules or prices, which this turn must not state.
+      setting: { ...setting, skills: [] },
+      ragContext: [],
+      modeRules: FALLBACK_RULES,
+      // No room state: it changes between a turn and its retry.
+      ...(reportedTopics.length ? { dataSections: { reportedTopics } } : {}),
+    });
+
+    try {
+      const response = await this.usersAiProviderService.generate(
+        {
+          messages: buildClarifyMessages(history, message),
+          ...prompt,
+          temperature: 0.3,
+          responseJsonSchema: HANDOFF_DRAFT_JSON_SCHEMA,
+          maxOutputTokens: AI_GENERATION_CONFIG.maxOutputTokens,
+          reasoningEffort: 'low',
+        },
+        usage,
+      );
+      const parsed = parseFallbackOutput(response.text);
+      if (!parsed)
+        this.decisionTrace?.note('answer', { fallback: 'INVALID_OUTPUT' });
+      return parsed;
+    } catch (error) {
+      rethrowPendingAiUsage(error);
+      rethrowInsufficientCredit(error);
+      this.logger.error('fallback generation failed', error as Error);
+      this.decisionTrace?.note('answer', { fallback: 'PROVIDER_ERROR' });
       return null;
     }
   }
@@ -511,11 +578,20 @@ export class AiChatService {
       context.recentMessages ?? [],
       message,
     );
+    const contextual = context.contextualFallback;
     const prompt = buildKnowledgeSystemPrompt({
       setting,
       items,
       allowGeneralExit,
       ...(askBackEnabled ? { askBackEnabled: true } : {}),
+      ...(contextual
+        ? {
+            handoff: {
+              needInfo: askBackMode === 'shadow',
+              reportedTopics: contextual.reportedTopics,
+            },
+          }
+        : {}),
     });
 
     this.logger.debug(
@@ -538,15 +614,16 @@ export class AiChatService {
       return { text: setting.fallbackMessage, isFallback: true };
     }
 
+    const schema = askBackEnabled
+      ? ASK_BACK_GROUNDED_JSON_SCHEMA
+      : GROUNDED_JSON_SCHEMA;
     try {
       const response = await this.usersAiProviderService.generate(
         {
           messages,
           ...prompt,
           temperature: 0.2,
-          responseJsonSchema: askBackEnabled
-            ? ASK_BACK_GROUNDED_JSON_SCHEMA
-            : GROUNDED_JSON_SCHEMA,
+          responseJsonSchema: contextual ? withHandoffSchema(schema) : schema,
           maxOutputTokens: AI_GENERATION_CONFIG.maxOutputTokens,
           reasoningEffort: 'medium',
         },
@@ -554,6 +631,7 @@ export class AiChatService {
       );
       const raw = response.text.trim();
       let parsed: GroundedResponse | AskBackGroundedResponse | undefined;
+      let draft: HandoffDraft | undefined;
       try {
         const json: unknown = JSON.parse(
           raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''),
@@ -561,9 +639,18 @@ export class AiChatService {
         parsed = askBackEnabled
           ? askBackGroundedResponseSchema.parse(json)
           : groundedResponseSchema.parse(json);
+        // Read apart from the answer: a bad handoff block must not cost one.
+        if (contextual)
+          draft = toHandoffDraft((json as { handoff?: unknown }).handoff);
       } catch {
         // Malformed output is not evidence of answerability.
       }
+      const handoffParts = contextual
+        ? {
+            ...(draft ? { handoffDraft: draft } : {}),
+            ...(parsed?.askedAbout ? { askedAbout: parsed.askedAbout } : {}),
+          }
+        : {};
       // A chance vector hit can route small talk here without the classifier.
       // Only then may the model send it to general chat instead of staff.
       if (parsed?.decision === 'NOT_BUSINESS' && allowGeneralExit) {
@@ -605,7 +692,11 @@ export class AiChatService {
           evidenceIds: items.map((item) => `${item.source}:${item.id}`),
           ...(parsed.askedAbout ? { askedAbout: parsed.askedAbout } : {}),
         });
-        return { text: setting.fallbackMessage, isFallback: true };
+        return {
+          text: setting.fallbackMessage,
+          isFallback: true,
+          ...handoffParts,
+        };
       }
 
       if (askBackEnabled && parsed?.decision === 'NEED_INFO') {
@@ -618,6 +709,7 @@ export class AiChatService {
         return {
           text: setting.fallbackMessage,
           isFallback: true,
+          ...handoffParts,
           askBack: {
             question: parsed.ask.question,
             missing: parsed.ask.missing,
@@ -656,6 +748,7 @@ export class AiChatService {
           return {
             text: setting.fallbackMessage,
             isFallback: true,
+            ...handoffParts,
             askBack: {
               question: parsed.answer.trim(),
               missing: [],
@@ -717,6 +810,7 @@ export class AiChatService {
         return {
           text: setting.fallbackMessage,
           isFallback: true,
+          ...handoffParts,
         };
       }
 
@@ -746,7 +840,12 @@ export class AiChatService {
           droppedEvidenceIds: dropped,
           unanswered,
         });
-      return { text, isFallback: false, ...(partial ? { handoff: true } : {}) };
+      return {
+        text,
+        isFallback: false,
+        ...(partial ? { handoff: true } : {}),
+        ...(partial && contextual ? { unanswered } : {}),
+      };
     } catch (error) {
       rethrowPendingAiUsage(error);
       rethrowInsufficientCredit(error);

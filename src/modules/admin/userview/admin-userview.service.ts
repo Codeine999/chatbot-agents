@@ -181,6 +181,9 @@ export class AdminUserViewService {
         response.askedText,
       );
     }
+    if (response.fallbackNotice) {
+      await this.turnMeta?.markFallbackNotice(userId, response.fallbackNotice);
+    }
 
     if (response.contextPolicy === 'CLEAR') {
       await this.context.clear(userId);

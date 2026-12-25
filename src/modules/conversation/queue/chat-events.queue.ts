@@ -1,4 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
+import { readBurstSettings } from '../burst/burst-config';
 
 /**
  * The one inbound queue of every chat channel (LINE and every connector).
@@ -10,6 +11,9 @@ export const CHAT_EVENTS_QUEUE = 'chat-events';
 export const CHAT_EVENTS_CONCURRENCY = 10;
 /** Jobs started per `duration` ms across the whole queue, all instances included. */
 export const CHAT_EVENTS_RATE_LIMIT = { max: 12, duration: 1000 } as const;
+
+/** A message waiting for its burst takes several short job runs. */
+const BURST_RATE_LIMIT_MAX = 40;
 
 export const CHAT_EVENTS_RETENTION = {
   removeOnComplete: { age: 3600, count: 5000 },
@@ -31,7 +35,9 @@ export function chatEventsWorkerSettings(config: ConfigService) {
     rateLimit: {
       max: positiveInt(
         config.get('LINE_EVENTS_RATE_LIMIT_MAX'),
-        CHAT_EVENTS_RATE_LIMIT.max,
+        readBurstSettings(config).enabled
+          ? BURST_RATE_LIMIT_MAX
+          : CHAT_EVENTS_RATE_LIMIT.max,
       ),
       duration: positiveInt(
         config.get('LINE_EVENTS_RATE_LIMIT_DURATION_MS'),

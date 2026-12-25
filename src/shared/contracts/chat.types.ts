@@ -227,6 +227,8 @@ export type AssistantAct =
   | 'GENERAL';
 
 export type ChatResponse = Readonly<{
+  /** Contextual fallback only; kept in TurnMeta once the reply is delivered. */
+  fallbackNotice?: FallbackNotice;
   text: string;
   source: ChatResponseSource;
   contextPolicy: ChatContextPolicy;
@@ -247,6 +249,10 @@ export type ChatRequest = LineAiUsageContext &
     userId: string;
     text: string;
     recentMessages?: readonly ChatContextMessage[];
+    /** A turn over several messages: each one that asks something (2 or more). */
+    questions?: readonly string[];
+    /** How many messages this turn joined; absent for a single one. */
+    joinedMessages?: number;
     /**
      * `postback.data` when a rich menu tap produced this turn. Text typed by a
      * customer never carries it, so its presence is proof of a real tap.
@@ -317,6 +323,8 @@ export type AskBackPayload = Readonly<{
 
 export type KnowledgeAnswerContext = AiRequestContext &
   Readonly<{
+    /** Present only when `FALLBACK_CONTEXTUAL=on`. */
+    contextualFallback?: Readonly<{ reportedTopics: readonly string[] }>;
     retrievalQuery?: string;
     retrieval?: KnowledgeRetrievalResult;
     /**
@@ -332,9 +340,32 @@ export type KnowledgeAnswerContext = AiRequestContext &
     askBackMode?: AskBackMode;
   }>;
 
+/** Model text for a turn that hands off; see `FALLBACK_CONTEXTUAL`. */
+export type HandoffDraft = Readonly<{
+  reply: string;
+  topic: string;
+  adminSummary: string;
+  sameAsBefore: boolean;
+}>;
+
+/** What a delivered fallback reply leaves behind for the next turns. */
+export type FallbackNotice = Readonly<{
+  kind: 'FALLBACK' | 'REPEAT' | 'THANKS';
+  text?: string;
+  topic?: string;
+}>;
+
 export type AiAnswerResult = Readonly<{
   text: string;
   isFallback: boolean;
+  /** Contextual fallback only: text the grounded call wrote for the handoff. */
+  handoffDraft?: HandoffDraft;
+  /** Contextual fallback only: the model's `askedAbout`, a backup topic. */
+  askedAbout?: string;
+  /** Contextual fallback only: no model was asked, so one small call may be. */
+  needsFallbackCall?: boolean;
+  /** Contextual fallback only: questions of a partial answer left for staff. */
+  unanswered?: readonly string[];
   catalogRefs?: readonly CatalogRef[];
   /** Part of the message was answered from evidence; staff must follow up on the rest. */
   handoff?: boolean;

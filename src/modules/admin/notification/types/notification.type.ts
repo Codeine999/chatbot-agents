@@ -23,6 +23,16 @@ export const notificationMetadataSchema = z.object({
   status: z.string().nullish(),
   /** Absent on LINE rows. 'APP' means conversationId is a ChannelConversation, not a LineConversation. */
   channel: z.string().nullish(),
+  /** Contextual handoff: the last questions since the request, newest last. */
+  questions: z
+    .array(
+      z.object({
+        eventId: z.string().nullish(),
+        question: z.string(),
+        summary: z.string().nullish(),
+      }),
+    )
+    .nullish(),
 });
 
 export type NotificationMetadata = z.infer<typeof notificationMetadataSchema>;

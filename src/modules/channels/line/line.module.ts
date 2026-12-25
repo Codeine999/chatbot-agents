@@ -12,6 +12,8 @@ import {
 import { LineDashboardController } from './inbox/line-dashboard.controller';
 import { ChatEventsQueueModule } from '../../conversation/queue/chat-events-queue.module';
 import { LineEventsProcessor } from './worker/line-events.processor';
+import { LineBurstService } from './worker/line-burst.service';
+import { TurnBurstModule } from '../../conversation/burst/turn-burst.module';
 import { LineService } from './delivery/line-reply.service';
 import { LineAdminService } from './admin/line-admin.service';
 import { LineAdminController } from './admin/line-admin.controller';
@@ -46,6 +48,7 @@ import { ChannelFollowersService } from './admin/channel-followers.service';
     LineChatImportQueueModule,
     AdminAnalyticsModule,
     FacebookModule,
+    TurnBurstModule,
   ],
   controllers: [
     LineWebhookController,
@@ -64,6 +67,7 @@ import { ChannelFollowersService } from './admin/channel-followers.service';
     LineSignatureGuard,
     LineWebhookAdapter,
     LineEventsProcessor,
+    LineBurstService,
     LineHandoffHandler,
     LineImageArchiveService,
     LineFileArchiveService,

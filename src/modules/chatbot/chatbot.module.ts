@@ -17,9 +17,16 @@ import { TurnMetaStore } from './state/turn-meta.store';
 import { StickerIntentService } from './intent/sticker-intent.service';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service';
+import { TurnBurstModule } from '../conversation/burst/turn-burst.module';
 
 @Module({
-  imports: [PrismaModule, RegistrationModule, AiModule, NotificationModule],
+  imports: [
+    PrismaModule,
+    RegistrationModule,
+    AiModule,
+    NotificationModule,
+    TurnBurstModule,
+  ],
   providers: [
     ChatbotService,
     RuleIntentService,
@@ -37,6 +44,7 @@ import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service'
     RegisterValidator,
   ],
   exports: [
+    RuleIntentService,
     ChatbotService,
     RichMenuReplyCacheService,
     ReplyTemplateService,

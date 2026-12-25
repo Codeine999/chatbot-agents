@@ -1,5 +1,10 @@
 import { normalizeText } from '../../utils/text.utils';
-import { RRF_RANK_CONSTANT } from '../../shared/knowledge/knowledge-routing.constants';
+import {
+  HANDOFF_INTENT_KEY,
+  MAX_RAG_CONTEXTS,
+  MAX_RAG_EVIDENCE_CHARACTERS,
+  RRF_RANK_CONSTANT,
+} from '../../shared/knowledge/knowledge-routing.constants';
 import type {
   KnowledgeItem,
   KnowledgeMatchType,
@@ -196,5 +201,68 @@ export function retrievalResult(
     fallbackReason,
     topScores: items.map((item) => item.score),
     scoreGap: items.length > 1 ? items[0].score - items[1].score : null,
+  };
+}
+
+/**
+ * One result for a turn of several messages: the joined search plus one search
+ * per question. A question's own evidence counts only when that search was
+ * confident (its weak hits are noise), and questions are never checked for
+ * conflicts against each other: each search already checked its own.
+ */
+export function mergeQuestionResults(
+  joined: KnowledgeRetrievalResult,
+  questions: readonly KnowledgeRetrievalResult[],
+): KnowledgeRetrievalResult {
+  if (joined.fallbackReason === 'RETRIEVAL_ERROR') return joined;
+  const confident = questions.filter(
+    (result) => result.route !== 'LOW_CONFIDENCE',
+  );
+  if (!confident.length) return joined;
+
+  // Best of each question, then a confident joined search, then the other rows.
+  const ordered: KnowledgeItem[] = [];
+  const depth = Math.max(...confident.map((r) => r.selectedItems.length));
+  for (let rank = 0; rank < depth; rank++) {
+    if (rank === 1 && joined.route !== 'LOW_CONFIDENCE')
+      ordered.push(...joined.selectedItems);
+    for (const result of confident) {
+      const item = result.selectedItems[rank];
+      if (item) ordered.push(item);
+    }
+  }
+  ordered.push(...joined.selectedItems);
+  const unique = [
+    ...new Map(ordered.map((item) => [itemKey(item), item])).values(),
+  ];
+  // A "talk to staff" row would hand off the whole turn. Without it the answer
+  // model reports that part as unanswered and staff are still told.
+  const answering = unique.filter(
+    (item) => item.metadata?.intentKey !== HANDOFF_INTENT_KEY,
+  );
+
+  const selected: KnowledgeItem[] = [];
+  const limit = MAX_RAG_CONTEXTS + questions.length - 1;
+  let characters = 0;
+  for (const item of answering.length ? answering : unique) {
+    const length =
+      (item.title?.length ?? 0) +
+      (item.content?.length ?? 0) +
+      (item.answer?.length ?? 0);
+    if (characters + length > MAX_RAG_EVIDENCE_CHARACTERS) continue;
+    selected.push(item);
+    characters += length;
+    if (selected.length === limit) break;
+  }
+  if (!selected.length) return joined;
+
+  const items = [
+    ...new Map(
+      [...selected, ...joined.items].map((item) => [itemKey(item), item]),
+    ).values(),
+  ];
+  return {
+    ...retrievalResult(items, selected, 'RAG'),
+    ...(joined.searchQuery ? { searchQuery: joined.searchQuery } : {}),
   };
 }

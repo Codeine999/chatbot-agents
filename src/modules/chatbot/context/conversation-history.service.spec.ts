@@ -1,3 +1,4 @@
+import { memoryPrisma } from '../../../../test/helpers/memory-prisma';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import {
   ConversationHistoryService,
@@ -402,4 +403,80 @@ describe('ConversationHistoryService', () => {
       }),
     ).resolves.toEqual([]);
   });
+});
+
+describe('history of a grouped turn', () => {
+  const MESSAGE_ID = '11111111-2222-4333-8444-555555555555';
+  const day = (minutes: number) =>
+    new Date(Date.now() - (60 - minutes) * 60_000);
+
+  /** Previous question, two members of this turn, the reply that crossed them. */
+  const room = () => {
+    const db = memoryPrisma();
+    const message = (
+      id: string,
+      sender: 'USER' | 'AI' | 'ADMIN',
+      text: string,
+      minute: number,
+    ) => ({
+      id,
+      conversationId: 'room',
+      sender,
+      text,
+      messageType: 'TEXT',
+      status: sender === 'USER' ? 'PROCESSING' : 'SENT',
+      lineMessageId: sender === 'USER' ? `line-${id}` : null,
+      rawEvent: { webhookEventId: `event-${id}` },
+      source: 'LIVE',
+      deliveryId: null,
+      createdAt: day(minute),
+    });
+    const rows = [
+      message('before', 'USER', 'รถออกกี่โมง', 1),
+      message('member', 'USER', 'ราคาเท่าไร', 2),
+      message(MESSAGE_ID, 'USER', 'มีห้องน้ำไหม', 4),
+      message('reply', 'AI', 'ออกสองทุ่มค่ะ', 5),
+      message('after', 'USER', 'ขอบคุณ', 6),
+      message('late', 'AI', 'ยินดีค่ะ', 9),
+    ];
+    db.lineChatHistory.rows.push(...rows.map((row) => ({ ...row })));
+    db.channelMessage.rows.push(...rows.map((row) => ({ ...row })));
+    return db;
+  };
+  const service = (db: ReturnType<typeof room>, grouped: boolean) =>
+    new ConversationHistoryService(
+      db as never,
+      {
+        // eslint-disable-next-line @typescript-eslint/require-await
+        group: async (key: string) =>
+          grouped
+            ? {
+                members: [
+                  {
+                    key: 'm',
+                    sourceId: key.startsWith('event-')
+                      ? 'line-member'
+                      : 'member',
+                  },
+                  { key, sourceId: null },
+                ],
+                frozenAt: day(7),
+              }
+            : null,
+      } as never,
+    );
+
+  it.each([
+    ['LINE' as const, `event-${MESSAGE_ID}`],
+    ['FACEBOOK' as const, `fb:${MESSAGE_ID}`],
+  ])(
+    'on %s leaves members out and keeps the reply that crossed them',
+    async (channel, turnId) => {
+      const params = { channel, conversationId: 'room', turnId };
+      const texts = async (grouped: boolean) =>
+        (await service(room(), grouped).recent(params)).map((l) => l.text);
+      expect(await texts(true)).toEqual(['รถออกกี่โมง', 'ออกสองทุ่มค่ะ']);
+      expect(await texts(false)).toEqual(['รถออกกี่โมง', 'ราคาเท่าไร']);
+    },
+  );
 });

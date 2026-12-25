@@ -19,11 +19,20 @@ import {
   AiAnswerResult,
   ChatContextMessage,
   SmallTalkReply,
+  HandoffDraft,
 } from '../../shared/contracts/chat.types';
+import type { HandoffContext } from '../session/channel-handoff.registry';
+import {
+  fallbackTexts,
+  isContextualFallbackEnabled,
+  rejectFallbackReply,
+} from './answer/fallback/fallback-text';
+import type { AdminRequestResult } from '../session/channel-handoff.registry';
+import { detectPhatic } from './intent/utils/phatic';
 import type { LineAiUsageContext } from '../usage/billing/ai-usage.types';
 import { StickerIntentService } from './intent/sticker-intent.service';
 import { RichMenuReplyCacheService } from './menu/rich-menu-reply-cache.service';
-import { logBlock, logSafeText } from '../../utils/text.utils';
+import { logBlock, logSafeText, redactPii } from '../../utils/text.utils';
 import { isRegistrationEnabled } from '../registration/registration-feature';
 import {
   CLARIFY_MESSAGE,
@@ -51,10 +60,36 @@ import {
   promisesStaff,
 } from './answer/clarify/clarify-prompt';
 import {
+  adminIsTalking,
+  decideFallbackSpeech,
   repeatHandoffNotice,
+  reportedRecently,
+  reportedTopics,
   type PhaticLimits,
 } from './intent/utils/phatic-policy';
 import { readTurnUnderstandingConfig } from './state/turn-understanding.config';
+
+/** What a handoff needs to know about its turn (`FALLBACK_CONTEXTUAL=on`). */
+type FallbackTurn = Readonly<{
+  input: string;
+  usage: LineAiUsageContext & { userId: string };
+  /** The history the grounded call reads: the rewrite's, when it had one. */
+  messages: readonly ChatContextMessage[];
+  channel?: ChatChannelKind;
+  preview?: boolean;
+  meta: TurnMeta;
+}>;
+
+type HandoffText = Readonly<{
+  /** Fixed text for when there is no model reply. */
+  text: string;
+  draft?: HandoffDraft;
+  askedAbout?: string;
+  /** No model was asked about this turn yet. */
+  needsCall?: boolean;
+  /** A `contact.admin` knowledge row decided the handoff. */
+  anchor?: boolean;
+}>;
 
 @Injectable()
 export class ChatbotService {
@@ -62,6 +97,7 @@ export class ChatbotService {
   private readonly aiMaxMessageLength: number;
   private readonly waitingLimits: PhaticLimits;
   private readonly askBackMaxAttempts: number;
+  private readonly contextualFallback: boolean;
 
   constructor(
     private readonly intentRouterService: IntentRouterService,
@@ -81,6 +117,7 @@ export class ChatbotService {
     );
     this.waitingLimits = readTurnUnderstandingConfig(configService).limits;
     this.askBackMaxAttempts = DEFAULT_ASK_BACK_MAX_ATTEMPTS;
+    this.contextualFallback = isContextualFallbackEnabled(configService);
   }
 
   async handleTextMessage(request: ChatRequest): Promise<ChatResponse> {
@@ -155,6 +192,7 @@ export class ChatbotService {
       sessionFlow: session?.flow ?? null,
       sessionStep: session?.step ?? null,
       menuTap: Boolean(postbackData),
+      ...(request.joinedMessages ? { messages: request.joinedMessages } : {}),
     });
 
     // Registration was switched off mid-flow: close the session on any input
@@ -202,6 +240,7 @@ export class ChatbotService {
       isAskBackEnabled: async () => (await loadTurnAskBack()).mode !== 'off',
       channel,
       preview,
+      ...(request.questions ? { questions: request.questions } : {}),
     });
 
     this.decisionTrace?.route(decision);
@@ -214,6 +253,17 @@ export class ChatbotService {
       fallbackReason: decision.fallbackReason ?? null,
     });
     this.decisionTrace?.enter('answer');
+
+    const turn: FallbackTurn | undefined = this.contextualFallback
+      ? {
+          input,
+          usage,
+          messages: decision.contextMessages ?? recentMessages,
+          channel,
+          preview,
+          meta: meta ?? {},
+        }
+      : undefined;
 
     switch (decision.action) {
       case 'CANCEL_SESSION':
@@ -289,6 +339,7 @@ export class ChatbotService {
           'AI',
           userId,
           waiting ? 'HANDOFF_NOTICE' : 'GENERAL',
+          turn,
         );
         return waiting && !result.isFallback
           ? { ...response, contextPolicy: 'EXCLUDE' }
@@ -303,14 +354,20 @@ export class ChatbotService {
           recentMessages,
           metaKey,
           ...(roomState ? { roomState } : {}),
+          turn,
         });
 
       case 'SMALL_TALK_REPLY':
-        return this.smallTalkResponse(decision.smallTalk?.reply, input, {
-          ...usage,
-          recentMessages,
-          ...(roomState ? { roomState } : {}),
-        });
+        return this.smallTalkResponse(
+          decision.smallTalk?.reply,
+          input,
+          {
+            ...usage,
+            recentMessages,
+            ...(roomState ? { roomState } : {}),
+          },
+          turn,
+        );
 
       case 'ANSWER_KNOWLEDGE': {
         // DIRECT presets never call the model or read AiSetting; skip lazy load.
@@ -327,6 +384,13 @@ export class ChatbotService {
           ...(roomState ? { roomState } : {}),
           retrievalQuery: decision.resolvedQuery,
           retrieval: decision.retrieval,
+          ...(turn
+            ? {
+                contextualFallback: {
+                  reportedTopics: reportedTopics(turn.meta),
+                },
+              }
+            : {}),
           ...(resolvedAskBack
             ? {
                 askBackMode,
@@ -351,6 +415,7 @@ export class ChatbotService {
             input,
             recentMessages,
             userId,
+            turn,
           });
         }
 
@@ -371,6 +436,7 @@ export class ChatbotService {
               : this.productAsksCustomer(decision.retrieval, result)
                 ? 'ASKED'
                 : 'ANSWERED',
+          turn,
         );
         return waitingGeneral
           ? { ...response, contextPolicy: 'EXCLUDE' }
@@ -409,10 +475,11 @@ export class ChatbotService {
           decision.handoffAnchor === true
             ? { meta: meta ?? {}, metaKey }
             : undefined,
+          turn,
         );
 
       case 'FALLBACK': {
-        return this.contactAdminResponse(userId, true);
+        return this.contactAdminResponse(userId, true, undefined, turn);
       }
 
       default:
@@ -535,8 +602,11 @@ export class ChatbotService {
       recentMessages: readonly ChatContextMessage[];
       roomState?: RoomStateContext;
     },
+    turn?: FallbackTurn,
   ): Promise<ChatResponse> {
     if (reply === 'SILENT') {
+      const thanks = turn && (await this.waitingThanks(input, context, turn));
+      if (thanks) return thanks;
       this.decisionTrace?.answer({ mode: 'SMALL_TALK_SILENT' });
       return this.response('', 'RULE', 'EXCLUDE');
     }
@@ -569,6 +639,7 @@ export class ChatbotService {
       // acknowledges, so a second "ครับ" right after is left alone; in a new
       // room it opens the conversation.
       waiting ? 'HANDOFF_NOTICE' : hasHistory ? 'ACKED' : 'GREETED',
+      turn,
     );
     if (result.isFallback) return response;
 
@@ -629,8 +700,9 @@ export class ChatbotService {
     input: string;
     recentMessages: readonly ChatContextMessage[];
     userId: string;
+    turn?: FallbackTurn;
   }): Promise<ChatResponse> {
-    const { result, askBackMode, input, recentMessages, userId } = params;
+    const { result, askBackMode, input, recentMessages, userId, turn } = params;
     const askBack = result.askBack!;
     const validation = validateAskBack({
       askBack,
@@ -658,7 +730,7 @@ export class ChatbotService {
           consecutiveClarifies: validation.consecutiveClarifies,
         },
       });
-      return this.aiResponse(result, 'KNOWLEDGE', userId, 'ANSWERED');
+      return this.aiResponse(result, 'KNOWLEDGE', userId, 'ANSWERED', turn);
     }
 
     if (!validation.ok) {
@@ -671,7 +743,7 @@ export class ChatbotService {
         askBackRejected: validation.detail,
         consecutiveClarifies: validation.consecutiveClarifies,
       });
-      return this.aiResponse(result, 'KNOWLEDGE', userId, 'ANSWERED');
+      return this.aiResponse(result, 'KNOWLEDGE', userId, 'ANSWERED', turn);
     }
 
     this.decisionTrace?.answer({
@@ -703,6 +775,7 @@ export class ChatbotService {
     source: 'AI' | 'KNOWLEDGE',
     userId: string,
     act: AssistantAct,
+    turn?: FallbackTurn,
   ): Promise<ChatResponse> {
     if (result.isFallback) {
       // Every fallback branch should report why; a silent one still shows up.
@@ -712,12 +785,29 @@ export class ChatbotService {
           fallbackReason: 'UNREPORTED',
         });
       this.decisionTrace?.handoff('AI_FALLBACK');
-      return this.fallbackResponse(userId, result.text);
+      return this.fallbackResponse(userId, result.text, turn, {
+        draft: result.handoffDraft,
+        askedAbout: result.askedAbout,
+        needsCall: result.needsFallbackCall,
+      });
     }
     if (result.handoff) {
       // Part of the question was answered; staff follow up on the rest.
       this.decisionTrace?.handoff('PARTIAL_ANSWER');
-      await this.userSessionService.requestAdmin(userId);
+      if (turn) {
+        const unanswered = result.unanswered?.join(', ');
+        await this.requestAdminFor(
+          turn,
+          this.handoffContext(
+            turn,
+            unanswered
+              ? `ตอบได้บางส่วน ยังไม่ได้ตอบ: ${unanswered}`
+              : undefined,
+          ),
+        );
+      } else {
+        await this.userSessionService.requestAdmin(userId);
+      }
     }
     return {
       ...this.response(
@@ -740,6 +830,7 @@ export class ChatbotService {
     userId: string,
     businessFallback = false,
     anchor?: { meta: TurnMeta; metaKey?: string },
+    turn?: FallbackTurn,
   ): Promise<ChatResponse> {
     this.decisionTrace?.handoff(
       businessFallback ? 'BUSINESS_FALLBACK' : 'CONTACT_ADMIN',
@@ -748,10 +839,23 @@ export class ChatbotService {
       // The reason is the router's (conflict, retrieval error, BUSINESS without evidence).
       this.decisionTrace?.answer({ mode: 'FALLBACK' });
       const fallback = await this.aiChatService.answerFallback();
-      return this.fallbackResponse(userId, fallback.text);
+      return this.fallbackResponse(userId, fallback.text, turn, {
+        needsCall: true,
+      });
     }
 
-    const request = await this.userSessionService.requestAdmin(userId);
+    // A request the customer typed or tapped (no anchor) is left as it is.
+    if (anchor && turn) {
+      return this.contextualHandoff(turn, {
+        text: this.replyTemplateService.contactAdmin(),
+        needsCall: true,
+        anchor: true,
+      });
+    }
+
+    const request = turn
+      ? await this.requestAdminFor(turn)
+      : await this.userSessionService.requestAdmin(userId);
     if (anchor && request === 'ALREADY_WAITING')
       return this.repeatHandoff(anchor.meta);
     // Start the cooldown now, not when delivery finishes: a second message
@@ -813,18 +917,24 @@ export class ChatbotService {
       recentMessages: readonly ChatContextMessage[];
       metaKey?: string;
       roomState?: RoomStateContext;
+      turn?: FallbackTurn;
     },
   ): Promise<ChatResponse> {
-    const { channel, preview, recentMessages, metaKey, roomState, ...usage } =
-      context;
-    const stored = preview
-      ? []
-      : ((await this.history?.recent({
-          channel,
-          conversationId: usage.conversationId,
-          turnId: usage.turnId,
-        })) ?? []);
-    const history = stored.length ? stored : linesFromContext(recentMessages);
+    const {
+      channel,
+      preview,
+      recentMessages,
+      metaKey,
+      roomState,
+      turn,
+      ...usage
+    } = context;
+    const { stored, history } = await this.roomHistory({
+      channel,
+      preview,
+      recentMessages,
+      usage,
+    });
     this.decisionTrace?.note('answer', {
       clarifyHistory: history.length,
       historySource: stored.length ? 'DATABASE' : 'CONTEXT',
@@ -846,18 +956,33 @@ export class ChatbotService {
     if (needsStaff) {
       if (!reply.needsStaff)
         this.decisionTrace?.note('answer', { clarifyStaff: 'INFERRED' });
-      const request = await this.userSessionService.requestAdmin(usage.userId);
+      const request = turn
+        ? await this.requestAdminFor(turn, this.handoffContext(turn))
+        : await this.userSessionService.requestAdmin(usage.userId);
+      // Staff were told: the next fallback is written as an addition.
+      const told: Pick<ChatResponse, 'fallbackNotice'> = turn
+        ? {
+            fallbackNotice: {
+              kind: 'FALLBACK',
+              text: reply.reply,
+              topic: Array.from(redactPii(input)).slice(0, 80).join(''),
+            },
+          }
+        : {};
       // Nobody can be told: a reply that promises staff would be false.
       if (request === 'NO_ROOM') return this.clarifyTemplate();
       if (request === 'REQUESTED') {
         if (metaKey) await this.turnMeta?.markHandoffNotice(metaKey);
         this.decisionTrace?.handoff('CLARIFY');
-        this.decisionTrace?.answer({ mode: 'CLARIFY_HANDOFF' });
-        // A handoff keeps the context; only resume-bot starts the room fresh.
-        return this.response(reply.reply, 'AI', 'EXCLUDE', 'HANDOFF_NOTICE');
       }
-      this.decisionTrace?.answer({ mode: 'CLARIFY' });
-      return this.response(reply.reply, 'AI', 'EXCLUDE', 'HANDOFF_NOTICE');
+      this.decisionTrace?.answer({
+        mode: request === 'REQUESTED' ? 'CLARIFY_HANDOFF' : 'CLARIFY',
+      });
+      // A handoff keeps the context; only resume-bot starts the room fresh.
+      return {
+        ...this.response(reply.reply, 'AI', 'EXCLUDE', 'HANDOFF_NOTICE'),
+        ...told,
+      };
     }
 
     this.decisionTrace?.answer({ mode: 'CLARIFY' });
@@ -894,7 +1019,11 @@ export class ChatbotService {
   private async fallbackResponse(
     userId: string,
     text: string,
+    turn?: FallbackTurn,
+    handoff?: Omit<HandoffText, 'text'>,
   ): Promise<ChatResponse> {
+    if (turn) return this.contextualHandoff(turn, { ...handoff, text });
+
     const request = await this.userSessionService.requestAdmin(userId);
     if (request === 'ALREADY_WAITING') {
       this.decisionTrace?.note('handoff', { fallbackNotice: 'SUPPRESSED' });
@@ -907,6 +1036,227 @@ export class ChatbotService {
       'EXCLUDE',
       request === 'REQUESTED' ? 'HANDOFF_NOTICE' : 'FALLBACK',
     );
+  }
+
+  /** The room's stored messages, or the Redis context when there are none. */
+  private async roomHistory(params: {
+    channel?: ChatChannelKind;
+    preview?: boolean;
+    recentMessages: readonly ChatContextMessage[];
+    usage: { conversationId?: string; turnId?: string };
+    since?: number;
+  }) {
+    const stored = params.preview
+      ? []
+      : ((await this.history?.recent({
+          channel: params.channel,
+          conversationId: params.usage.conversationId,
+          turnId: params.usage.turnId,
+          ...(params.since !== undefined ? { since: params.since } : {}),
+        })) ?? []);
+    return {
+      stored,
+      history: stored.length ? stored : linesFromContext(params.recentMessages),
+    };
+  }
+
+  /** Preview has no room and must never reach staff. */
+  private requestAdminFor(
+    turn: FallbackTurn,
+    context?: HandoffContext,
+  ): Promise<AdminRequestResult> {
+    if (turn.preview) return Promise.resolve('NO_ROOM');
+    return this.userSessionService.requestAdmin(turn.usage.userId, context);
+  }
+
+  private handoffContext(turn: FallbackTurn, summary?: string): HandoffContext {
+    return {
+      ...(turn.usage.turnId ? { eventId: turn.usage.turnId } : {}),
+      question: turn.input,
+      ...(summary ? { summary } : {}),
+    };
+  }
+
+  /**
+   * A handoff that speaks about what was asked (`FALLBACK_CONTEXTUAL=on`).
+   * Unlike the fixed path, a room that is already waiting still gets a reply,
+   * so a retry after `requestAdmin` succeeded does not lose it. Nothing here
+   * may depend on that result before the model call, and the TurnMeta facts it
+   * reads are written only when a reply is delivered.
+   */
+  private async contextualHandoff(
+    turn: FallbackTurn,
+    handoff: HandoffText,
+  ): Promise<ChatResponse> {
+    const { meta, usage } = turn;
+    const limits = this.waitingLimits;
+    if (adminIsTalking(meta, Date.now(), limits))
+      return this.silentHandoff('SILENT_ADMIN', handoff);
+
+    const reported = reportedTopics(meta);
+    // What the customer typed; reported subjects were their words too.
+    const customerText = [
+      turn.input,
+      ...turn.messages
+        .filter((message) => message.role === 'user')
+        .map((message) => message.text),
+      ...reported,
+    ];
+    let draft = handoff.draft;
+    if (handoff.needsCall && !draft) {
+      const { history } = await this.roomHistory({
+        channel: turn.channel,
+        preview: turn.preview,
+        recentMessages: turn.messages,
+        usage,
+        since: meta.contextResetAt,
+      });
+      draft =
+        (await this.aiChatService.askFallback(turn.input, {
+          ...usage,
+          history,
+          reportedTopics: reported,
+        })) ?? undefined;
+      customerText.push(
+        ...history
+          .filter((line) => line.speaker === 'customer')
+          .map((line) => line.text),
+      );
+    }
+    // An admin may have taken over while the model was writing.
+    if (await this.userSessionService.isMuted(usage.userId))
+      return this.silentHandoff('SILENT_ADMIN', handoff);
+
+    // Digits of a redacted phone number do not count as typed.
+    const facts = {
+      customerText: customerText.map((text) => redactPii(text)),
+    };
+    const askedAbout = draft?.topic || handoff.askedAbout;
+    const topic =
+      askedAbout && !rejectFallbackReply(askedAbout, facts)
+        ? redactPii(askedAbout).slice(0, 80)
+        : undefined;
+    const sameAsBefore =
+      draft?.sameAsBefore === true ||
+      (topic !== undefined && reported.includes(topic));
+    const speech = decideFallbackSpeech({
+      meta,
+      now: Date.now(),
+      limits,
+      sameAsBefore,
+    });
+
+    // Staff always get the question: "same subject" is only a model's judgement.
+    // Preview only shows the wording: it answers as a room that could be told.
+    const request = turn.preview
+      ? 'REQUESTED'
+      : await this.requestAdminFor(
+          turn,
+          this.handoffContext(turn, draft?.adminSummary || topic),
+        );
+    if (speech === 'SILENT_REPEAT') return this.silentHandoff(speech, handoff);
+
+    const particle = await this.aiChatService.politeParticle();
+    if (request === 'NO_ROOM') {
+      this.noteHandoffText('TEMPLATE', handoff, { noRoom: true });
+      return this.response(
+        fallbackTexts.noRoom(particle),
+        'SYSTEM',
+        'EXCLUDE',
+        'FALLBACK',
+      );
+    }
+
+    const rejected = draft
+      ? rejectFallbackReply(draft.reply, {
+          ...facts,
+          previousReply: meta.fallbackReply,
+        })
+      : 'EMPTY';
+
+    let text: string;
+    if (!rejected) {
+      text = draft!.reply;
+    } else {
+      text =
+        speech === 'REPEAT_ACK'
+          ? this.replyTemplateService.handoffWaiting(particle)
+          : topic
+            ? fallbackTexts.topic(topic, particle)
+            : handoff.text;
+      // The same fixed sentence twice in a row is what silence was added for.
+      if (
+        text === meta.fallbackReply &&
+        reportedRecently(meta, Date.now(), limits)
+      )
+        return this.silentHandoff('SILENT_REPEAT', handoff);
+    }
+    this.noteHandoffText(rejected ? 'TEMPLATE' : 'MODEL', handoff, {
+      ...(draft && rejected ? { rejected } : {}),
+    });
+
+    return {
+      ...this.response(text, 'SYSTEM', 'EXCLUDE', 'HANDOFF_NOTICE'),
+      fallbackNotice:
+        speech === 'REPEAT_ACK'
+          ? { kind: 'REPEAT' }
+          : { kind: 'FALLBACK', text, ...(topic ? { topic } : {}) },
+    };
+  }
+
+  private silentHandoff(
+    speech: 'SILENT_ADMIN' | 'SILENT_REPEAT',
+    handoff: HandoffText,
+  ): ChatResponse {
+    this.noteHandoffText(speech, handoff);
+    return this.response('', 'SYSTEM', 'EXCLUDE');
+  }
+
+  /** A fallback keeps its FALLBACK mode; a knowledge-row handoff is named here. */
+  private noteHandoffText(
+    fallbackText: string,
+    handoff: HandoffText,
+    extra: Record<string, unknown> = {},
+  ): void {
+    if (handoff.anchor) {
+      this.decisionTrace?.answer({
+        mode: fallbackText.startsWith('SILENT')
+          ? 'HANDOFF_SUPPRESSED'
+          : 'HANDOFF_CONTEXTUAL',
+      });
+    }
+    this.decisionTrace?.note('answer', { fallbackText, ...extra });
+  }
+
+  /** "ขอบคุณค่ะ" while waiting for staff: one fixed reply per cooldown. */
+  private async waitingThanks(
+    input: string,
+    context: { roomState?: RoomStateContext },
+    turn: FallbackTurn,
+  ): Promise<ChatResponse | undefined> {
+    const { meta } = turn;
+    const now = Date.now();
+    if (
+      context.roomState?.waitingForStaff !== true ||
+      detectPhatic(input)?.kind !== 'THANKS' ||
+      adminIsTalking(meta, now, this.waitingLimits) ||
+      (meta.thanksNoticeAt !== undefined &&
+        (now - meta.thanksNoticeAt) / 1000 <=
+          this.waitingLimits.handoffPingCooldownSec)
+    )
+      return undefined;
+
+    const particle = await this.aiChatService.politeParticle();
+    this.decisionTrace?.answer({ mode: 'SMALL_TALK' });
+    return {
+      ...this.response(
+        fallbackTexts.thanks(particle),
+        'RULE',
+        'EXCLUDE',
+        'ACKED',
+      ),
+      fallbackNotice: { kind: 'THANKS' },
+    };
   }
 
   private canRegister(

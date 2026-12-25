@@ -100,21 +100,14 @@ function formatResponseStyle(style: AiRuntimeSetting['responseStyle']): string {
 function toRagContext(items: readonly KnowledgeItem[], tagAskGuides = false) {
   return items.map((item) => ({
     ref: `${item.source}:${item.id}`,
-    source: item.source,
-    id: item.id,
     ...(tagAskGuides && item.metadata?.intentKey === NEED_INFO_INTENT_KEY
       ? { kind: 'ask_guide' as const }
       : {}),
-    title: item.title ?? '',
-    category: item.category ?? '',
-    entityKey:
-      typeof item.metadata?.entityKey === 'string'
-        ? item.metadata.entityKey
-        : '',
-    topicKey:
-      typeof item.metadata?.topicKey === 'string' ? item.metadata.topicKey : '',
-    content: item.content ?? '',
-    answer: item.answer ?? '',
+    // JSON leaves out the undefined ones.
+    title: item.title || undefined,
+    content:
+      item.content === item.title ? undefined : item.content || undefined,
+    answer: item.answer || undefined,
   }));
 }
 
@@ -123,7 +116,7 @@ function section(name: string, content: string): string {
 }
 
 function safeJson(value: unknown): string {
-  return escapeUntrusted(JSON.stringify(value, null, 2));
+  return escapeUntrusted(JSON.stringify(value));
 }
 
 /** Prevent untrusted data from closing or opening prompt section tags. */

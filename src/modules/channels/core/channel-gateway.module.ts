@@ -19,6 +19,7 @@ import { ChannelStoreAdapter } from './channel-store.adapter';
 import { ChannelWebhookController } from './channel-webhook.controller';
 import { ChannelInboxController } from './inbox/channel-inbox.controller';
 import { ChannelInboxService } from './inbox/channel-inbox.service';
+import { TurnBurstModule } from '../../conversation/burst/turn-burst.module';
 
 /**
  * Hub of every non-LINE channel: webhook ingress, the shared
@@ -35,6 +36,7 @@ import { ChannelInboxService } from './inbox/channel-inbox.service';
     ChatEventsQueueModule,
     StorageModule,
     AdminImageUploadModule,
+    TurnBurstModule,
   ],
   controllers: [ChannelWebhookController, ChannelInboxController],
   providers: [

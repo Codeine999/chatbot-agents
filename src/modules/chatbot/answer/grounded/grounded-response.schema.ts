@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HANDOFF_DRAFT_JSON_SCHEMA } from '../fallback/fallback-text';
 
 const declined = {
   askedAbout: z.string().optional(),
@@ -138,3 +139,20 @@ export const ASK_BACK_GROUNDED_JSON_SCHEMA = {
 export type AskBackGroundedResponse = z.infer<
   typeof askBackGroundedResponseSchema
 >;
+
+/** The same contracts plus the handoff text, used with contextual fallback. */
+export function withHandoffSchema<
+  T extends {
+    properties: Record<string, unknown>;
+    required: readonly string[];
+  },
+>(schema: T) {
+  return {
+    ...schema,
+    properties: {
+      ...schema.properties,
+      handoff: HANDOFF_DRAFT_JSON_SCHEMA,
+    },
+    required: [...schema.required, 'handoff'],
+  };
+}

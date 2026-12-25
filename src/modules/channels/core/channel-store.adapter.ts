@@ -18,6 +18,8 @@ import { UserSessionService } from '../../session/user-session.service';
 import { ChannelConnectorRegistry } from './channel-connector.registry';
 import { buildReplyMetadata } from './channel-message.metadata';
 import { ChannelOutboundService } from './channel-outbound.service';
+import { TurnBurstService } from '../../conversation/burst/turn-burst.service';
+import { joinedTurn } from '../../conversation/burst/join-turn-texts';
 
 /** How long one turn may hold its room before another worker/request can take over. */
 export const CHANNEL_TURN_LOCK_SEC = 120;
@@ -50,6 +52,7 @@ export class ChannelStoreAdapter implements ChannelAdapter<
     private readonly connectors: ChannelConnectorRegistry,
     private readonly outbound: ChannelOutboundService,
     @Optional() private readonly turnMeta?: TurnMetaStore,
+    @Optional() private readonly burst?: TurnBurstService,
   ) {}
 
   findDelivery(event: ChannelInboundEvent): Promise<DeliveryReference | null> {
@@ -66,18 +69,18 @@ export class ChannelStoreAdapter implements ChannelAdapter<
     });
   }
 
-  toChatTurn(
+  async toChatTurn(
     event: ChannelInboundEvent,
     thread: ConversationThread,
   ): Promise<ChatTurn> {
     if (event.response)
-      return Promise.resolve({
+      return {
         kind: 'response',
         contextUserText: event.text,
         response: event.response,
-      });
+      };
     if (event.image)
-      return Promise.resolve({
+      return {
         kind: 'image',
         contextUserText: event.text,
         request: {
@@ -86,9 +89,9 @@ export class ChannelStoreAdapter implements ChannelAdapter<
           turnId: this.turnId(event.channel, event.messageId),
           channel: event.channel,
         },
-      });
-    return Promise.resolve({
-      kind: 'text',
+      };
+    const turn = {
+      kind: 'text' as const,
       contextUserText: event.text,
       // Only these fields reach the core: platform metadata and display names
       // stay out of every prompt. Product RAG finds the channel from the
@@ -100,7 +103,21 @@ export class ChannelStoreAdapter implements ChannelAdapter<
         text: event.text,
         channel: event.channel,
       },
+    };
+    // App answers inside its HTTP request and is never grouped.
+    if (event.channel === 'APP') return turn;
+    const group = await this.burst?.group(event.messageId);
+    if (!group || group.members.length < 2) return turn;
+    const ids = group.members.flatMap(({ sourceId }) => sourceId ?? []);
+    const rows = await this.prisma.channelMessage.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, text: true },
     });
+    const texts = new Map(rows.map((row) => [row.id, row.text]));
+    return joinedTurn(
+      turn,
+      ids.flatMap((id) => texts.get(id) ?? []),
+    );
   }
 
   async saveReply(
@@ -262,6 +279,12 @@ export class ChannelStoreAdapter implements ChannelAdapter<
         reply.conversationId,
         assistantAct,
         askedText,
+      );
+    }
+    if (stored.response.fallbackNotice) {
+      await this.turnMeta?.markFallbackNotice(
+        reply.conversationId,
+        stored.response.fallbackNotice,
       );
     }
   }

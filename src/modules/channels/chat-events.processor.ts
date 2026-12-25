@@ -1,7 +1,7 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Job, UnrecoverableError } from 'bullmq';
+import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { ChannelEventsProcessor } from './core/channel-events.processor';
 import { ChannelRoomBusyError } from './core/channel-inbound.service';
 import {
@@ -75,7 +75,18 @@ export class ChatEventsProcessor
     else this.logger.warn(line);
   }
 
-  process(job: Job): Promise<void> {
+  /**
+   * A handler returns the ms to wait when its message is not due yet. The job
+   * is delayed rather than held in a worker slot; that uses no attempt.
+   */
+  async process(job: Job, token?: string): Promise<void> {
+    const wait = await this.dispatch(job);
+    if (typeof wait !== 'number') return;
+    await job.moveToDelayed(Date.now() + wait, token);
+    throw new DelayedError();
+  }
+
+  private dispatch(job: Job): Promise<number | void> {
     switch (job.name) {
       case LINE_EVENT_JOB:
         return this.line.process(job as Job<LineEventJobData>);

@@ -36,7 +36,13 @@ function fakeRedis() {
   };
 }
 
-function build(options: { aiEnabled?: boolean; reply?: ChatResponse } = {}) {
+function build(
+  options: {
+    aiEnabled?: boolean;
+    reply?: ChatResponse;
+    turnMeta?: unknown;
+  } = {},
+) {
   const redis = fakeRedis();
   const prisma = {
     adminMember: {
@@ -71,6 +77,7 @@ function build(options: { aiEnabled?: boolean; reply?: ChatResponse } = {}) {
     { handleTextMessage } as unknown as ChatbotService,
     context as unknown as LoadContextService,
     sessions as unknown as UserSessionService,
+    options.turnMeta as never,
   );
 
   return { service, redis, handleTextMessage, context, sessions };
@@ -107,6 +114,31 @@ describe('AdminUserViewService', () => {
     expect(request).not.toHaveProperty('lineMemberId');
     expect(context.appendTurn).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: customer, eventId: REQUEST }),
+    );
+  });
+
+  it('remembers a contextual fallback reply like a delivered one', async () => {
+    const turnMeta = {
+      markAssistant: jest.fn(),
+      markFallbackNotice: jest.fn(),
+    };
+    const notice = { kind: 'FALLBACK' as const, text: 'x', topic: 'รอบรถ' };
+    const { service } = build({
+      turnMeta,
+      reply: {
+        text: 'x',
+        source: 'SYSTEM',
+        contextPolicy: 'EXCLUDE',
+        fallbackNotice: notice,
+      },
+    });
+    const { sessionId } = await service.createSession(ADMIN);
+
+    await service.sendMessage(ADMIN, sessionId, message());
+
+    expect(turnMeta.markFallbackNotice).toHaveBeenCalledWith(
+      `preview:${ADMIN}:${sessionId}`,
+      notice,
     );
   });
 

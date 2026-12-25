@@ -241,12 +241,14 @@ export class UnansweredQuestionService {
     adminId: string | undefined,
     write: (input: T) => Promise<Knowledge>,
   ) {
-    const question = await this.claim(id, type, adminId);
-    const added = isUsableExample(question);
+    const { question, joined } = await this.claim(id, type, adminId);
+    const added = !joined && isUsableExample(question);
     const knowledge = await this.released(id, () =>
       write({
         ...body,
-        questionExamples: withQuestion(question, body.questionExamples),
+        questionExamples: joined
+          ? uniqueExamples(body.questionExamples)
+          : withQuestion(question, body.questionExamples),
       }),
     );
     return this.resolved(id, knowledge, added);
@@ -262,15 +264,17 @@ export class UnansweredQuestionService {
     }: { knowledgeId: string; body: T; adminId?: string },
     write: (input: T & { questionExamples: string[] }) => Promise<Knowledge>,
   ) {
-    const question = await this.claim(id, type, adminId);
-    const added = isUsableExample(question);
+    const { question, joined } = await this.claim(id, type, adminId);
+    const added = !joined && isUsableExample(question);
     const knowledge = await this.released(id, async () => {
       const examples =
         body.questionExamples ??
         (await this.currentExamples(type, knowledgeId));
       return write({
         ...body,
-        questionExamples: withQuestion(question, examples),
+        questionExamples: joined
+          ? uniqueExamples(examples)
+          : withQuestion(question, examples),
       });
     });
     return this.resolved(id, knowledge, added);
@@ -285,11 +289,11 @@ export class UnansweredQuestionService {
     id: string,
     type: KnowledgeType,
     adminId?: string,
-  ): Promise<string> {
+  ): Promise<{ question: string; joined: boolean }> {
     const companyId = await this.companies.getCompanyId();
     const row = await this.prisma.decisionLog.findFirst({
       where: { id, ...unanswered(companyId) },
-      select: { inputText: true },
+      select: { inputText: true, trace: true },
     });
     if (!row?.inputText) throw new NotFoundException('Question not found');
 
@@ -307,7 +311,7 @@ export class UnansweredQuestionService {
       throw new ConflictException(
         'This question was already reviewed; reopen it first',
       );
-    return row.inputText;
+    return { question: row.inputText, joined: isJoinedTurn(row.trace) };
   }
 
   /** Runs the knowledge write; any failure reopens the question and rethrows. */
@@ -420,6 +424,23 @@ export class UnansweredQuestionService {
       });
     return byUserId;
   }
+}
+
+/**
+ * The turn answered several messages at once. Their joined text is not a
+ * phrasing anyone types, so it must not become a `questionExamples` entry.
+ */
+function isJoinedTurn(trace: Prisma.JsonValue | undefined): boolean {
+  return (
+    Array.isArray(trace) &&
+    trace.some((note) => {
+      const { stage, data } = (note ?? {}) as {
+        stage?: unknown;
+        data?: { messages?: unknown };
+      };
+      return stage === 'inbound' && typeof data?.messages === 'number';
+    })
+  );
 }
 
 /** Customer text turns that ended in a fallback. */

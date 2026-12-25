@@ -2,9 +2,21 @@ import { Injectable } from '@nestjs/common';
 
 export type AdminRequestResult = 'REQUESTED' | 'ALREADY_WAITING' | 'NO_ROOM';
 
+/** What staff are told about the question; redacted where it is stored. */
+export type HandoffContext = Readonly<{
+  /** The turn id: a retried turn is listed once. */
+  eventId?: string;
+  question: string;
+  summary?: string;
+}>;
+
 export interface ChannelHandoffHandler {
   readonly userIdPrefix: string;
-  requestAdmin(userId: string): Promise<AdminRequestResult>;
+  /** With `context`, a waiting room's notification gains the question. */
+  requestAdmin(
+    userId: string,
+    context?: HandoffContext,
+  ): Promise<AdminRequestResult>;
 }
 
 @Injectable()

@@ -7,7 +7,10 @@ import {
 } from '../../../shared/channel/channel-kinds';
 import { NotificationService } from '../../admin/notification/notification.service';
 import { ChannelHandoffRegistry } from '../../session/channel-handoff.registry';
-import type { AdminRequestResult } from '../../session/channel-handoff.registry';
+import type {
+  AdminRequestResult,
+  HandoffContext,
+} from '../../session/channel-handoff.registry';
 import { UserSessionService } from '../../session/user-session.service';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -32,8 +35,13 @@ export class ChannelStoreHandoff implements OnModuleInit {
       const userIdPrefix = CHANNEL_KINDS[kind].userIdPrefix;
       this.registry.register({
         userIdPrefix,
-        requestAdmin: (userId) =>
-          this.requestAdmin(kind, userId.slice(userIdPrefix.length), userId),
+        requestAdmin: (userId, context) =>
+          this.requestAdmin(
+            kind,
+            userId.slice(userIdPrefix.length),
+            userId,
+            context,
+          ),
       });
     }
   }
@@ -46,6 +54,7 @@ export class ChannelStoreHandoff implements OnModuleInit {
     channel: StoredChannelKind,
     contactId: string,
     userId: string,
+    context?: HandoffContext,
   ): Promise<AdminRequestResult> {
     if (!UUID.test(contactId)) return 'NO_ROOM';
 
@@ -57,9 +66,39 @@ export class ChannelStoreHandoff implements OnModuleInit {
       const waiting = await this.prisma.channelConversation.count({
         where: { contactId, channel, status: 'waiting_admin' },
       });
-      return waiting > 0 ? 'ALREADY_WAITING' : 'NO_ROOM';
+      if (waiting === 0) return 'NO_ROOM';
+      if (context) await this.addContext(channel, contactId, userId, context);
+      return 'ALREADY_WAITING';
     }
 
+    await this.notify(channel, contactId, userId, context);
+    return 'REQUESTED';
+  }
+
+  private async addContext(
+    channel: StoredChannelKind,
+    contactId: string,
+    userId: string,
+    context: HandoffContext,
+  ): Promise<void> {
+    try {
+      if (await this.notifications.appendHandoffContext(userId, context))
+        return;
+    } catch (error) {
+      this.logger.warn(
+        `failed to add to the admin notification for ${contactId}: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return;
+    }
+    await this.notify(channel, contactId, userId, context);
+  }
+
+  private async notify(
+    channel: StoredChannelKind,
+    contactId: string,
+    userId: string,
+    context?: HandoffContext,
+  ): Promise<void> {
     try {
       const [conversation, workflow] = await Promise.all([
         this.prisma.channelConversation.findUnique({
@@ -74,16 +113,17 @@ export class ChannelStoreHandoff implements OnModuleInit {
       ]);
       // The room is already marked; without a row only the notice is skipped.
       if (conversation) {
-        await this.notifications.notifyChannelAdminRequired({
+        const notice = {
           userId,
           channel,
           conversationId: conversation.id,
           displayName: conversation.contact.displayName,
           lastMessage: conversation.lastMessage,
-          flow: workflow?.flow ?? 'CONTACT_ADMIN',
+          flow: workflow?.flow ?? ('CONTACT_ADMIN' as const),
           step: workflow?.step ?? 'WAITING_ADMIN',
-          status: workflow?.status ?? 'ACTIVE',
-        });
+          status: workflow?.status ?? ('ACTIVE' as const),
+        };
+        await this.notifications.notifyChannelAdminRequired(notice, context);
       }
     } catch (error) {
       // The room is already marked; a failed notification must not fail the turn.
@@ -91,6 +131,5 @@ export class ChannelStoreHandoff implements OnModuleInit {
         `failed to notify admins for ${contactId}: ${error instanceof Error ? error.name : 'unknown'}`,
       );
     }
-    return 'REQUESTED';
   }
 }

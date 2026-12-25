@@ -42,6 +42,11 @@ export class NotificationGateway
     this.server.emit('ADMIN_NOTIFICATION', notification);
   }
 
+  /** An existing notification gained a question; no new alert. */
+  emitAdminNotificationUpdated(notification: AdminNotification) {
+    this.server.emit('ADMIN_NOTIFICATION_UPDATED', notification);
+  }
+
   private async authorizeConnection(
     client: Socket,
     next: (error?: Error) => void,

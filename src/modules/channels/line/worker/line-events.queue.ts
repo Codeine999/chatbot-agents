@@ -16,4 +16,6 @@ export const LINE_EVENT_MAX_AGE_MS = 50_000;
 
 export type LineEventJobData = {
   event: LineWebhookEvent;
+  /** Stored and in its room's burst; later runs only ask whether it is due. */
+  queued?: boolean;
 };

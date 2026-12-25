@@ -116,6 +116,16 @@ export const vector = (overrides: Partial<VectorRow> = {}): VectorRow => ({
   ...overrides,
 });
 
+/** The prompt's ragContext rows, with `source` and `id` split out of `ref`. */
+function evidenceRows(instruction: string) {
+  const block = /<ragContext>\n([\s\S]*?)\n<\/ragContext>/u.exec(instruction);
+  const rows = block ? (JSON.parse(block[1]) as { ref: string }[]) : [];
+  return rows.map((row) => {
+    const at = row.ref.indexOf(':');
+    return { ...row, source: row.ref.slice(0, at), id: row.ref.slice(at + 1) };
+  });
+}
+
 /** Minimal Redis good enough for sessions, mute, context and TurnMeta keys. */
 export function fakeRedis() {
   const store = new Map<string, string>();
@@ -227,12 +237,7 @@ export function buildHarness(options: HarnessOptions = {}) {
       !text.trim().startsWith('{') &&
       text !== 'INSUFFICIENT_CONTEXT.'
     ) {
-      const evidence = request.systemInstruction.match(
-        /<ragContext>\n([\s\S]*?)\n<\/ragContext>/u,
-      );
-      const items = evidence
-        ? (JSON.parse(evidence[1]) as { source: string; id: string }[])
-        : [];
+      const items = evidenceRows(request.systemInstruction);
       return Promise.resolve({
         text: JSON.stringify(
           text === 'INSUFFICIENT_CONTEXT'
@@ -380,14 +385,7 @@ export function buildHarness(options: HarnessOptions = {}) {
     return call?.[0]?.systemInstruction ?? '';
   };
 
-  const ragContext = (index = -1): { source: string; id: string }[] => {
-    const block = /<ragContext>\n([\s\S]*?)\n<\/ragContext>/.exec(
-      systemInstruction(index),
-    );
-    return block
-      ? (JSON.parse(block[1]) as { source: string; id: string }[])
-      : [];
-  };
+  const ragContext = (index = -1) => evidenceRows(systemInstruction(index));
 
   return {
     chatbot,

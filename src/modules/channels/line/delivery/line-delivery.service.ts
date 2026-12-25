@@ -299,6 +299,12 @@ export class LineDeliveryService implements OnModuleInit, OnModuleDestroy {
           askedText,
         );
       }
+      if (turn.response.fallbackNotice) {
+        await this.turnMeta?.markFallbackNotice(
+          row.conversationId,
+          turn.response.fallbackNotice,
+        );
+      }
     }
     if (row.adminMemberId) await this.turnMeta?.markAdmin(row.conversationId);
     await this.prisma.lineDelivery.update({
