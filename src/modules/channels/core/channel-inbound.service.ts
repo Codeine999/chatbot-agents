@@ -220,6 +220,7 @@ export class ChannelInboundService {
     resume = true,
   ): Promise<number | void> {
     if (this.burst?.enabled) {
+      // To check
       const parts = await this.storeParts(
         kind,
         companyId,

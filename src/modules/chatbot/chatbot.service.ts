@@ -19,7 +19,6 @@ import {
   AiAnswerResult,
   ChatContextMessage,
   SmallTalkReply,
-  HandoffDraft,
 } from '../../shared/contracts/chat.types';
 import type { HandoffContext } from '../session/channel-handoff.registry';
 import {
@@ -27,6 +26,10 @@ import {
   isContextualFallbackEnabled,
   rejectFallbackReply,
 } from './answer/fallback/fallback-text';
+import type {
+  FallbackTurn,
+  HandoffText,
+} from './answer/fallback/fallback.types';
 import type { AdminRequestResult } from '../session/channel-handoff.registry';
 import { detectPhatic } from './intent/utils/phatic';
 import type { LineAiUsageContext } from '../usage/billing/ai-usage.types';
@@ -68,28 +71,6 @@ import {
   type PhaticLimits,
 } from './intent/utils/phatic-policy';
 import { readTurnUnderstandingConfig } from './state/turn-understanding.config';
-
-/** What a handoff needs to know about its turn (`FALLBACK_CONTEXTUAL=on`). */
-type FallbackTurn = Readonly<{
-  input: string;
-  usage: LineAiUsageContext & { userId: string };
-  /** The history the grounded call reads: the rewrite's, when it had one. */
-  messages: readonly ChatContextMessage[];
-  channel?: ChatChannelKind;
-  preview?: boolean;
-  meta: TurnMeta;
-}>;
-
-type HandoffText = Readonly<{
-  /** Fixed text for when there is no model reply. */
-  text: string;
-  draft?: HandoffDraft;
-  askedAbout?: string;
-  /** No model was asked about this turn yet. */
-  needsCall?: boolean;
-  /** A `contact.admin` knowledge row decided the handoff. */
-  anchor?: boolean;
-}>;
 
 @Injectable()
 export class ChatbotService {
@@ -152,40 +133,10 @@ export class ChatbotService {
     const session = await this.userSessionService.get(userId);
     this.logger.warn(`user session ${session}'`);
 
-    if (!input) {
-      this.decisionTrace?.answer({ mode: 'EMPTY_INPUT' });
-      return this.response(
-        this.replyTemplateService.defaultMessage(this.richMenuReplies.labels()),
-        'SYSTEM',
-        'CLEAR',
-        'GREETED',
-      );
-    }
+    const rejected = this.rejectInput(input, userId);
+    if (rejected) return rejected;
 
-    if (input.length > this.aiMaxMessageLength) {
-      this.logger.warn(
-        `message from ${userId} too long for AI: 
-        ${input.length} > ${this.aiMaxMessageLength}`,
-      );
-
-      this.decisionTrace?.answer({ mode: 'MESSAGE_TOO_LONG' });
-      return this.response(
-        this.replyTemplateService.messageTooLong(),
-        'SYSTEM',
-        'EXCLUDE',
-      );
-    }
-
-    this.logger.debug(
-      logBlock('Inbound Details', [
-        `user=${userId}`,
-        `conversation=${conversationId ?? '-'}`,
-        `turn=${turnId ?? '-'}`,
-        `length=${input.length}`,
-        `history=${recentMessages.length}`,
-        `text=${JSON.stringify(logSafeText(input))}`,
-      ]),
-    );
+    this.logInbound(input, usage, recentMessages.length);
     this.decisionTrace?.note('inbound', {
       length: input.length,
       history: recentMessages.length,
@@ -194,22 +145,6 @@ export class ChatbotService {
       menuTap: Boolean(postbackData),
       ...(request.joinedMessages ? { messages: request.joinedMessages } : {}),
     });
-
-    // Registration was switched off mid-flow: close the session on any input
-    // except cancel, which the router answers. CONTINUE_REGISTER relies on it.
-    if (
-      session?.status === 'ACTIVE' &&
-      session.flow === 'REGISTER' &&
-      !this.canRegister(preview, channel) &&
-      !isCancelKeyword(input)
-    ) {
-      await this.userSessionService.clear(userId);
-      return this.response(
-        this.replyTemplateService.registerUnavailable(),
-        'REGISTRATION',
-        'CLEAR',
-      );
-    }
 
     // load room chat key from redis example need admin ?
     const metaKey = conversationId ?? (preview ? userId : undefined);
@@ -264,6 +199,20 @@ export class ChatbotService {
           meta: meta ?? {},
         }
       : undefined;
+
+    if (
+      session?.status === 'ACTIVE' &&
+      session.flow === 'REGISTER' &&
+      !this.canRegister(preview, channel) &&
+      !isCancelKeyword(input)
+    ) {
+      await this.userSessionService.clear(userId);
+      return this.response(
+        this.replyTemplateService.registerUnavailable(),
+        'REGISTRATION',
+        'CLEAR',
+      );
+    }
 
     switch (decision.action) {
       case 'CANCEL_SESSION':
@@ -563,6 +512,52 @@ export class ChatbotService {
           'EXCLUDE',
         );
     }
+  }
+
+  /** The fixed reply for input no model should see: empty or too long. */
+  private rejectInput(input: string, userId: string): ChatResponse | undefined {
+    if (!input) {
+      this.decisionTrace?.answer({ mode: 'EMPTY_INPUT' });
+      return this.response(
+        this.replyTemplateService.defaultMessage(this.richMenuReplies.labels()),
+        'SYSTEM',
+        'CLEAR',
+        'GREETED',
+      );
+    }
+
+    if (input.length > this.aiMaxMessageLength) {
+      this.logger.warn(
+        `message from ${userId} too long for AI: 
+        ${input.length} > ${this.aiMaxMessageLength}`,
+      );
+
+      this.decisionTrace?.answer({ mode: 'MESSAGE_TOO_LONG' });
+      return this.response(
+        this.replyTemplateService.messageTooLong(),
+        'SYSTEM',
+        'EXCLUDE',
+      );
+    }
+
+    return undefined;
+  }
+
+  private logInbound(
+    input: string,
+    usage: LineAiUsageContext & { userId: string },
+    historyCount: number,
+  ): void {
+    this.logger.debug(
+      logBlock('Inbound Details', [
+        `user=${usage.userId}`,
+        `conversation=${usage.conversationId ?? '-'}`,
+        `turn=${usage.turnId ?? '-'}`,
+        `length=${input.length}`,
+        `history=${historyCount}`,
+        `text=${JSON.stringify(logSafeText(input))}`,
+      ]),
+    );
   }
 
   /**
